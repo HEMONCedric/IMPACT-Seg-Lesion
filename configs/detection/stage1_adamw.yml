@@ -1,0 +1,248 @@
+# IMPACT-OncoRep detector, stage 1 (epochs 0-1000 of 2000): the 3D network trained from scratch to segment lesions
+# and predict a lesion-centre heatmap from 1 to 8 sequences (CT, MR, PET).
+# - Network: FusionUNet, residual encoder "ResEnc S" (nnU-Net ResEnc M depth, half the widths) shared by the
+#   sequences, mean + max fusion at every stage, one decoder; outputs 2 segmentation logits and 1 heatmap logit;
+#   deep supervision at 1/2 and 1/4.
+# - Blocks of 64 x 160 x 160 voxels (1.5 x 1.5 x 2 mm), batch 4, 1000 iterations an epoch (1/3 lesion blocks,
+#   2/3 body blocks, mined hard negatives and hard positives).
+# - Losses: Dice + cross-entropy on the supervised voxels, one Dice per lesion (InstanceDice 0.25), a false-positive
+#   bag loss far from the lesions (NegativeZoneFP 0.1), CenterNet focal loss on the heatmap (0.3).
+# - AdamW, lr 1e-3, 2000 iterations of warmup then poly decay over 2M iterations, EMA of the weights (0.9999).
+# The run stopped at epoch 1006; stage 2 (stage2_sgd.yml) continues from the EMA weights of epoch 1000.
+# Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network
+# wrapper (model:LesionFusionNet = oncorep.model.FusionUNet as a KonfAI network), to be released with the final weights.
+# "store" is the training data store (cases preprocessed as in oncorep.preprocessing). This file is the configuration
+# exactly as the run used it (KonfAI writes every default out).
+Trainer:
+  train_name: LesionEncoder_3d
+  manual_seed: 42
+  epochs: 2000            # one epoch = 4000 blocks = 1000 iterations at batch 4: 2M iterations
+  it_validation: None     # validate at the end of every epoch
+  it_lr_update: 1         # the poly schedule steps every iteration
+  autocast: true
+  channels_last: false
+  gradient_checkpoints: None
+  gpu_checkpoints: None
+  ema_decay: 0.9999      # EMA of the weights, ~10 epochs; kept weights and evaluations use it
+  data_log: None
+  EarlyStopping: None
+  save_checkpoint_mode: BEST
+  Model:
+    classpath: model:LesionFusionNet
+    allow_head_resize: false
+    pretrained_from: None
+    LesionFusionNet:
+      dim: 3
+      n_slices: 7
+      features: [16, 32, 64, 128, 160, 160]   # "ResEnc S": ResEnc M depth, half the widths
+      blocks: [1, 3, 4, 6, 6, 6]
+      deep_supervision: 2     # segmentation heads at 1/2 and 1/4
+      optimizer:               # AdamW from the start
+        name: AdamW
+        lr: 1.0e-03
+        betas: [0.9, 0.999]
+        eps: 1.0e-08
+        weight_decay: 3.0e-05  # as the SGD run
+        foreach: true          # not fused (the fused SGD gave NaN)
+        fused: false
+        amsgrad: false
+        maximize: false
+        capturable: false
+        differentiable: false
+      schedulers:
+        lr_schedule:WarmupPoly:  # lr = 1e-3 x min(1, (step+1)/2000) x (1 - step / 2000000)^0.9, every iteration
+          warmup_steps: 2000
+          max_steps: 2000000   # the iterations left to 2M: (2000 - 0) x 1000
+          exponent: 0.9
+          nb_step: 0
+          last_epoch: -1
+      outputs_criterions:
+        Seg:
+          targets_criterions:
+            seg;segsup:
+              criterions_loader:
+                losses:MaskedDiceCE:
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 0.571  # deep supervision 1 : 1/2 : 1/4, normalised (nnU-Net)
+                  is_loss: true
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+                  dice_weight: 1.0
+                  ce_weight: 1.0
+                  smooth: 1.0
+                losses:NegativeZoneFP:   # false-positive bag loss, > 10 mm from any lesion
+                  topk: 100
+                  margin_mm: 10.0
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 0.1  # 0.25 made the segmentation too cautious
+                  is_loss: true
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+            inst;segsup:
+              criterions_loader:
+                losses:InstanceDice:
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 0.25  # 0.5 tripled the segmentation's false positives
+                  is_loss: true
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+                  smooth: 1e-05
+            negmask;origin:
+              criterions_loader:
+                losses:HardNegativeMiner:
+                  threshold: 0.5
+                  per_patch: 2
+                  min_separation: 9
+                  source: seg
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 1
+                  is_loss: false
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+            inst;segsup;origin:
+              criterions_loader:
+                losses:HardPositiveMiner:   # per-lesion Dice -> hard-positive bank
+                  source: seg
+                  reach_mm: 5.0
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 1
+                  is_loss: false
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+        SegDS1:
+          targets_criterions:
+            seg;segsup:
+              criterions_loader:
+                losses:MaskedDiceCE:
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 0.286  # 1/2 resolution
+                  is_loss: true
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+                  dice_weight: 1.0
+                  ce_weight: 1.0
+                  smooth: 1.0
+        SegDS2:
+          targets_criterions:
+            seg;segsup:
+              criterions_loader:
+                losses:MaskedDiceCE:
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 0.143  # 1/4 resolution
+                  is_loss: true
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+                  dice_weight: 1.0
+                  ce_weight: 1.0
+                  smooth: 1.0
+        Heat:
+          targets_criterions:
+            heat;sup:
+              criterions_loader:
+                losses:CenterNetFocal:
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 0.3  # heatmap weight: equal encoder gradients
+                  is_loss: true
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+                  alpha: 2.0
+                  beta: 4.0
+            negmask;origin:
+              criterions_loader:
+                losses:HardNegativeMiner:
+                  threshold: 0.3
+                  per_patch: 2
+                  min_separation: 9
+                  source: heat
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 1
+                  is_loss: false
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+            inst;origin:
+              criterions_loader:
+                losses:HardPositiveMiner:   # heatmap score at each lesion centre -> hard-positive bank
+                  source: heat
+                  reach_mm: 5.0
+                  schedulers:
+                    Constant:
+                      nb_step: 0
+                      value: 1
+                  is_loss: false
+                  group: 0
+                  start: 0
+                  stop: None
+                  accumulation: false
+      prompt_channels: 0
+  Dataset:
+    groups_src:
+      image: {groups_dest: {image: {transforms: None, patch_transforms: None, 
+              is_input: true}}}
+      present: {groups_dest: {present: {transforms: None, patch_transforms: None,
+            is_input: true}}}
+      seg: {groups_dest: {seg: {transforms: None, patch_transforms: None, 
+              is_input: false}}}
+      sup: {groups_dest: {sup: {transforms: None, patch_transforms: None, 
+              is_input: false}}}
+      segsup: {groups_dest: {segsup: {transforms: None, patch_transforms: None, 
+              is_input: false}}}
+      heat: {groups_dest: {heat: {transforms: None, patch_transforms: None, 
+              is_input: false}}}
+      negmask: {groups_dest: {negmask: {transforms: None, patch_transforms: None,
+            is_input: false}}}
+      inst: {groups_dest: {inst: {transforms: None, patch_transforms: None, 
+              is_input: false}}}
+      origin: {groups_dest: {origin: {transforms: None, patch_transforms: None, 
+              is_input: false}}}
+    augmentations: None
+    Patch: None
+    subset: None
+    shuffle: true
+    shuffle_window: None
+    dataset_filenames:
+    - ./store:npy
+    inline_augmentations: false
+    memory_budget: None
+    batch_size: 4
+    validation: None
+    validation_augmentations: false
+    num_workers: 0
+    pin_memory: false
+    prefetch_factor: None
+    persistent_workers: None
