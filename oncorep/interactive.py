@@ -15,7 +15,8 @@ new one also holds the current mask) and the images are encoded again.
 Prompts accumulate as in the training sessions; after each predict() the mask (prediction > 0.5) becomes the
 "previous" prompt of the next one (set_mask() replaces it, e.g. by a mask the user edited). With lassos, the mask keeps
 the user's decisions on the drawn planes (prompts.respect_lassos) unless respect_lassos=False.
-A v1 network (6 prompt channels) reads lassos, clicks, boxes and the previous mask, not scribbles.
+A network with fewer prompt channels than prompts.PROMPT_CHANNELS reads the first ones only (an early network with 6:
+no scribbles).
 """
 import math
 from dataclasses import dataclass
@@ -95,17 +96,20 @@ class InteractiveSession:
         (self.positives if positive else self.negatives).append(self._check(zyx)[0])
 
     def set_box(self, lo, hi) -> None:
-        """A box [lo, hi) in voxels; a 2D box drawn on one axial slice z has lo[0] = z, hi[0] = z + 1."""
+        """A box [lo, hi) in voxels; a 2D box drawn on one axial slice z has lo[0] = z, hi[0] = z + 1. The part
+        outside the volume is dropped."""
         lo, hi = np.asarray(lo, int), np.asarray(hi, int)
         if (hi <= lo).any():
             raise ValueError("box: hi must exceed lo on every axis")
-        self._check([lo, hi - 1])
+        lo, hi = np.maximum(lo, 0), np.minimum(hi, self.volume.shape)
+        if (hi <= lo).any():
+            raise ValueError(f"box outside the volume {self.volume.shape}")
         self.box = (lo, hi)
 
     def add_scribble(self, voxels, positive: bool = True) -> None:
         """A stroke: (N, 3) voxels, or the vertices of a polyline (joined voxel by voxel)."""
         if self.net.prompt_channels <= prompts.PROMPT_CHANNELS.index("scribble_negative"):
-            raise ValueError("this network has no scribble channels (a v1 network)")
+            raise ValueError("this network has no scribble channels")
         v = prompts.polyline_pixels(self._check(voxels))
         (self.scribbles if positive else self.negative_scribbles).append(v)
 
@@ -140,7 +144,7 @@ class InteractiveSession:
         c, s = np.asarray(self.corner), np.asarray(self.size)
         return bool((lo >= c).all() and (hi <= c + s).all())
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def _encode(self, corner, size) -> None:
         images, present = image_block(self.volume, corner, size)
         x = torch.from_numpy(images)[None].to(self.device)
@@ -163,7 +167,7 @@ class InteractiveSession:
             box=box, previous=previous, scribbles=[s - corner for s in self.scribbles],
             negative_scribbles=[s - corner for s in self.negative_scribbles], n=self.net.prompt_channels)
 
-    @torch.no_grad()
+    @torch.inference_mode()
     def predict(self) -> Prediction:
         ext = self.extent()
         if ext is None:

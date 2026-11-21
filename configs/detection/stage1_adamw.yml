@@ -10,7 +10,7 @@
 # - AdamW, lr 1e-3, 2000 iterations of warmup then poly decay over 2M iterations, EMA of the weights (0.9999).
 # The run stopped at epoch 1006; stage 2 (stage2_sgd.yml) continues from the EMA weights of epoch 1000.
 # Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network
-# wrapper (model:LesionFusionNet = oncorep.model.FusionUNet as a KonfAI network), to be released with the final weights.
+# wrapper (model:LesionFusionNet = oncorep.model.FusionUNet as a KonfAI network), to be released with the training code.
 # "store" is the training data store (cases preprocessed as in oncorep.preprocessing). This file is the configuration
 # exactly as the run used it (KonfAI writes every default out).
 Trainer:

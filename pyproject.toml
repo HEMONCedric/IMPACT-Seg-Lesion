@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "impact-oncorep"
-version = "0.1.0"
+version = "0.2.0"
 description = "Lesion detection and interactive lesion segmentation in CT, MR and PET (inference code and training configurations)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,6 +15,10 @@ dependencies = [
     "nibabel>=5.0",
     "SimpleITK>=2.2",
 ]
+
+[project.urls]
+Repository = "https://github.com/HEMONCedric/IMPACT-OncoRep"
+Weights = "https://huggingface.co/HCedric/IMPACT-OncoRep"
 
 [project.optional-dependencies]
 hub = ["huggingface_hub>=0.20"]

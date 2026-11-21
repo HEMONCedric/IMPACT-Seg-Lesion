@@ -1,9 +1,9 @@
 """Command line: oncorep detect | segment | export.
 
     oncorep detect  --images ct.nii.gz pet.nii.gz --modalities CT PET --weights detector --out out_dir [--flip]
-    oncorep segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --weights interactive-v2 \
+    oncorep segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --weights interactive \
                     --prompts prompts.json --out mask.nii.gz [--probability prob.nii.gz]
-    oncorep export  <KonfAI checkpoint or kept weights> <release.pt> [--name interactive-v2 --epoch-note ...]
+    oncorep export  <KonfAI checkpoint or kept weights> <release.pt> [--name interactive --note ...]
 
 The first image is the reference: outputs are written on its grid. Images must be co-registered (same patient
 position); CT in HU, PET in SUV. --weights: a local file, hf://<user>/<repo>/<file>, or a released name
@@ -21,7 +21,7 @@ import torch
 
 from . import detection, prompts
 from .interactive import InteractiveSession
-from .preprocessing import Volume, load
+from .preprocessing import SPACING_ZYX, Volume, load
 from .weights import MODELS, export, load_network
 
 
@@ -48,10 +48,10 @@ def to_grid(volume: Volume, points, space: str) -> np.ndarray:
     return volume.world_to_voxel(p)
 
 
-def prompts_from_json(volume: Volume, spec: dict) -> tuple[dict, list[dict]]:
-    """(initial prompts, corrections) on the network grid from a prompt file:
+def prompts_from_json(volume: Volume, spec: dict, space: str = "world") -> tuple[dict, list[dict]]:
+    """(initial prompts, corrections) on the network grid from one lesion's prompts:
     {
-      "space": "world" | "voxel" | "grid",        # default world (RAS mm)
+      "space": "world" | "voxel" | "grid",        # default: the file's, else world (RAS mm)
       "lassos": {"point": p, "axial": [p, ...], "coronal": [p, ...], "sagittal": [p, ...]},   # closed polygons
       "clicks": [p, ...], "negative_clicks": [p, ...],
       "box": [p0, p1],                            # opposite corners; same z for a 2D box on one slice
@@ -59,8 +59,8 @@ def prompts_from_json(volume: Volume, spec: dict) -> tuple[dict, list[dict]]:
       "corrections": [{"click": p, "positive": false}, {"scribble": [p, ...], "positive": true}, ...]
     }
     Every key is optional, but the initial prompts must hold at least one gesture. A prediction follows the initial
-    prompts, then each correction."""
-    space = spec.get("space", "world")
+    prompts, then each correction. A file with several lesions: {"space": ..., "lesions": [<one lesion>, ...]}."""
+    space = spec.get("space", space)
     g = lambda pts: to_grid(volume, pts, space)  # noqa: E731
     initial = {}
     if "lassos" in spec:
@@ -112,11 +112,13 @@ def cmd_detect(a) -> None:
     out.mkdir(parents=True, exist_ok=True)
     volume.save(heat, out / "heat.nii.gz")
     volume.save(prob, out / "probability.nii.gz")
-    labels, info = detection.lesions(prob, a.threshold)
-    volume.save(labels, out / "lesions.nii.gz", order=0, dtype=np.uint16)
+    comp = detection.components(prob, a.threshold)
+    labels, info = detection.lesions(prob, a.threshold, comp)
+    volume.save(labels, out / "lesions.nii.gz", order=0, dtype=labels.dtype)
     inv_ref = np.linalg.inv(volume.reference.affine)
     rows = []
-    for rank, (score, z, y, x) in enumerate(detection.candidates(heat, prob, a.mode), 1):
+    shared = comp if a.threshold == detection.SEG_THRESHOLD else None
+    for rank, (score, z, y, x) in enumerate(detection.candidates(heat, prob, a.mode, shared), 1):
         w = volume.voxel_to_world([z, y, x])
         ijk = (inv_ref @ np.r_[w, 1.0])[:3]
         rows.append({"rank": rank, "score": round(score, 4), "x_mm": round(float(w[0]), 2),
@@ -133,28 +135,56 @@ def cmd_detect(a) -> None:
     _log(f"{len(rows)} candidates ({a.mode}), {len(info)} segmented lesions -> {out}")
 
 
-def cmd_segment(a) -> None:
-    device = _device(a.device)
-    volume = load(a.images, a.modalities)
-    net = load_network(a.weights, device)
-    session = InteractiveSession(volume, net, device, respect_lassos=not a.no_respect_lassos)
-    initial, corrections = prompts_from_json(volume, json.loads(Path(a.prompts).read_text()))
+def segment_lesion(session: InteractiveSession, initial: dict, corrections: list[dict], name: str) -> None:
+    """The initial prediction, then one after each correction (the session starts empty)."""
+    session.reset()
     apply_initial(session, initial)
     session.predict()
-    _log(f"initial prediction: {int(session.mask.sum())} voxels, block {session.size} at {session.corner}")
+    ml = float(np.prod(SPACING_ZYX)) / 1000.0
+    _log(f"{name}: initial prediction {session.mask.sum() * ml:.2f} mL, block {session.size} at {session.corner}")
     for i, c in enumerate(corrections, 1):
         if "click" in c:
             session.add_click(c["click"], c["positive"])
         else:
             session.add_scribble(c["scribble"], c["positive"])
         session.predict()
-        _log(f"correction {i}: {int(session.mask.sum())} voxels")
+        _log(f"{name}: correction {i}, {session.mask.sum() * ml:.2f} mL")
+
+
+def cmd_segment(a) -> None:
+    device = _device(a.device)
+    t0 = time.time()
+    volume = load(a.images, a.modalities)
+    _log(f"preprocessed {volume.shape} (z, y, x) in {time.time() - t0:.1f} s")
+    net = load_network(a.weights, device)
+    session = InteractiveSession(volume, net, device, respect_lassos=not a.no_respect_lassos)
+    spec = json.loads(Path(a.prompts).read_text())
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    volume.save(session.mask.astype(np.uint8), out, order=0, dtype=np.uint8)
-    if a.probability:
-        volume.save(session.probability(), a.probability)
-    _log(f"mask -> {out}")
+    lesions = spec.get("lesions")
+    if lesions is None:  # one lesion: a binary mask
+        segment_lesion(session, *prompts_from_json(volume, spec), "lesion")
+        volume.save(session.mask.astype(np.uint8), out, order=0, dtype=np.uint8)
+        if a.probability:
+            volume.save(session.probability(), a.probability)
+    else:  # several: a label map, lesion k from 1 in the file's order; a voxel two masks claim goes to the more
+        # probable lesion
+        if not lesions or len(lesions) > np.iinfo(np.uint16).max:
+            raise ValueError("lesions: a non-empty list (at most 65535)")
+        labels = np.zeros(volume.shape, np.uint16)
+        claim = np.zeros(volume.shape, np.float32)  # probability of the lesion holding each voxel
+        best = np.zeros(volume.shape, np.float32) if a.probability else None
+        for k, item in enumerate(lesions, 1):
+            segment_lesion(session, *prompts_from_json(volume, item, spec.get("space", "world")), f"lesion {k}")
+            prob = session.probability()
+            take = session.mask & (prob > claim)
+            labels[take], claim[take] = k, prob[take]
+            if best is not None:
+                np.maximum(best, prob, out=best)
+        volume.save(labels, out, order=0, dtype=np.uint16)
+        if best is not None:
+            volume.save(best, a.probability)
+    _log(f"mask -> {out} ({time.time() - t0:.1f} s)")
 
 
 def cmd_export(a) -> None:
@@ -185,11 +215,11 @@ def main(argv=None) -> None:
     d.add_argument("--batch", type=int, default=2, help="blocks per forward pass")
     d.set_defaults(func=cmd_detect)
 
-    s = sub.add_parser("segment", help="interactive segmentation of one lesion from a prompt file")
+    s = sub.add_parser("segment", help="interactive segmentation of lesions from a prompt file")
     common(s)
-    s.add_argument("--weights", default="interactive-v2", help="interactive weights (default interactive-v2)")
+    s.add_argument("--weights", default="interactive", help="interactive weights (default: the released one)")
     s.add_argument("--prompts", required=True, help="prompt file (JSON, see prompts_from_json)")
-    s.add_argument("--out", required=True, help="mask NIfTI")
+    s.add_argument("--out", required=True, help="mask NIfTI (a label map for a file with several lesions)")
     s.add_argument("--probability", default=None, help="also write the lesion probability (NIfTI)")
     s.add_argument("--no-respect-lassos", action="store_true", help="do not enforce the lassos' decided pixels")
     s.set_defaults(func=cmd_segment)

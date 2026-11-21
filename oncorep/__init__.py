@@ -6,7 +6,7 @@ from .preprocessing import Volume, load
 from .prompts import LassoPrompt, lasso_from_masks, lasso_from_polygons
 from .weights import load_network
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = ["FusionUNet", "InteractiveSession", "LassoPrompt", "Volume", "candidates", "infer", "lasso_from_masks",
            "lasso_from_polygons", "lesions", "load", "load_network"]

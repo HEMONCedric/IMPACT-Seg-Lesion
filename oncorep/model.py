@@ -84,8 +84,14 @@ class SetFusion(nn.Module):
             0, owner, torch.ones_like(owner, dtype=feats.dtype))
         mean = torch.zeros(shape, device=feats.device, dtype=feats.dtype).index_add_(0, owner, feats)
         mean = mean / count.clamp(min=1).view(-1, *ones)
-        mx = torch.full(shape, torch.finfo(feats.dtype).min, device=feats.device, dtype=feats.dtype)
-        mx = mx.index_reduce_(0, owner, feats, "amax", include_self=True)
+        if batch == 1 and len(owner):
+            mx = feats.amax(0, keepdim=True)
+        else:  # the max over each case's sequences (a case without any keeps the dtype's minimum)
+            mx = torch.full(shape, torch.finfo(feats.dtype).min, device=feats.device, dtype=feats.dtype)
+            for b in range(batch):
+                sel = owner == b
+                if bool(sel.any()):
+                    mx[b] = feats[sel].amax(0)
         return self.proj(torch.cat([mean, mx], 1))
 
 

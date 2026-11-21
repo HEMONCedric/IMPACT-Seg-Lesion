@@ -1,17 +1,17 @@
 # IMPACT-OncoRep
 
-Lesion detection and interactive lesion segmentation in CT, MR and PET with one network family that reads any
-combination of 1 to 8 co-registered sequences (CT, PET/CT, multi-sequence MR, ...), without being told the modality.
+Lesion detection and interactive lesion segmentation in CT, MR and PET. One network family reads any combination of
+1 to 8 co-registered sequences (CT, PET/CT, multi-sequence MR, ...) without being told the modality.
 
-This first release holds the **inference code** and the **KonfAI training configurations** of the three models.
-The weights will be published on the Hugging Face Hub; the training code (data pipeline, losses, prompt simulation)
-and the results will follow once training is finished.
+This repository holds the **inference code** and the **KonfAI training configurations** of the two released models.
+The weights are on the Hugging Face Hub ([`HCedric/IMPACT-OncoRep`](https://huggingface.co/HCedric/IMPACT-OncoRep))
+and are downloaded on first use. The training code (data pipeline, losses, prompt simulation) will follow with the
+paper.
 
-| Model | What it does | Configuration | Status |
-| --- | --- | --- | --- |
-| `detector` | whole-volume lesion segmentation and lesion-centre heatmap | [`configs/detection/stage1_adamw.yml`](configs/detection/stage1_adamw.yml) then [`stage2_sgd.yml`](configs/detection/stage2_sgd.yml) | trained |
-| `interactive-v1` | rebuilds one lesion in 3D from three orthogonal lassos | [`configs/interactive/v1_lassos.yml`](configs/interactive/v1_lassos.yml) | training |
-| `interactive-v2` | designates a lesion with a click, a box or a scribble, then corrects it with clicks and scribbles; continues a v1 session | [`configs/interactive/v2_clicks_boxes_scribbles.yml`](configs/interactive/v2_clicks_boxes_scribbles.yml) | training |
+| Model | What it does | Training |
+| --- | --- | --- |
+| `detector` | whole-volume lesion segmentation and lesion-centre heatmap, ranked lesion candidates | [`configs/detection/`](configs/detection): stages 1-3 |
+| `interactive` | segments one lesion from a click, a box, three lassos or a scribble, then corrects it with clicks and scribbles | [`configs/interactive/`](configs/interactive): stages 1-2, from the detector |
 
 ## Install
 
@@ -19,48 +19,58 @@ and the results will follow once training is finished.
 git clone https://github.com/HEMONCedric/IMPACT-OncoRep.git
 cd IMPACT-OncoRep
 pip install -e ".[hub]"      # hub: download the weights from Hugging Face
+python -m unittest discover tests
 ```
 
-Python 3.10 or later, PyTorch 2.1 or later; a GPU is advised (a whole-body CT takes a few seconds on a recent GPU).
+You need Python 3.10 or later and PyTorch 2.1 or later. A GPU is strongly advised; the CPU works but is much slower.
 
 ## Inputs
 
-- NIfTI images of one patient, **co-registered** (same position; they may have different grids and fields of view).
-  The **first image is the reference**: every output is written on its grid.
-- One modality per image: `CT` (in HU), `PET` (in SUV), `MR` (any weighting).
-- Preprocessing is done for you (`oncorep.preprocessing`): the other images are resampled onto the reference, the
-  volume is cropped to the body and resampled to 1.5 x 1.5 x 2 mm on an axis-aligned grid, and intensities are
-  normalised per modality (CT: HU / 1000 clipped to [-1, 3]; PET: log(1 + SUV); MR: clipped to its 0.5-99.5
-  percentiles in the body, then z-scored). A sequence that does not cover part of the body is treated as absent where
-  it is out of view.
+- NIfTI images of one patient, **co-registered**: the same patient position. They may have different grids and fields
+  of view. The **first image is the reference**, and every output is written on its grid.
+- One modality per image: `CT` (in HU), `PET` (in SUV) or `MR` (any weighting).
+- Preprocessing is done for you (`oncorep.preprocessing`, the same as for training):
+  - the other images are resampled onto the reference;
+  - the volume is cropped to the body and resampled to 1.5 x 1.5 x 2 mm on an axis-aligned grid;
+  - intensities are normalised per modality: CT as HU / 1000 clipped to [-1, 3], PET as log(1 + SUV), MR clipped to
+    its 0.5-99.5 percentiles in the body, then z-scored.
+
+  Where a sequence does not cover part of the body, it is treated as absent in that part.
 
 ## Detection
 
 ```bash
-oncorep detect --images ct.nii.gz pet.nii.gz --modalities CT PET --weights detector --out results/ [--flip]
+oncorep detect --images ct.nii.gz pet.nii.gz --modalities CT PET --out results/
 ```
 
-Writes, on the reference grid:
+This writes, on the reference grid:
 
 | File | Content |
 | --- | --- |
 | `probability.nii.gz` | lesion probability |
 | `heat.nii.gz` | lesion-centre heatmap (probability) |
 | `lesions.nii.gz` | connected components of probability >= 0.5 (`--threshold`), one label per lesion |
-| `lesions.json` | each component's volume, peak probability and its position (RAS mm) |
+| `lesions.json` | for each component: its volume, its peak probability and the peak's position (RAS mm) |
 | `candidates.csv` | ranked lesion candidates: score, position (RAS mm and reference voxel), heat and probability |
 
-Candidates (`--mode`): `union` (default: heatmap maxima and segmented components together), `heat` or `seg`.
-Several `--weights` are averaged; `--flip` adds the left-right mirrored pass.
+Options:
+- `--mode` picks where the candidates come from: `union` (the default: heatmap maxima and segmented components
+  together), `heat` or `seg`.
+- `--flip` adds a left-right mirrored pass.
+- Several `--weights` are averaged.
+
+The paper reports the defaults: `union`, no flip.
 
 ## Interactive segmentation
 
-From the command line, with a prompt file:
+### Command line
 
 ```bash
-oncorep segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --weights interactive-v2 \
-                --prompts prompts.json --out lesion.nii.gz [--probability lesion_prob.nii.gz]
+oncorep segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --prompts prompts.json --out lesion.nii.gz \
+                [--probability lesion_prob.nii.gz]
 ```
+
+The prompts of one lesion, with a prediction after the initial prompts and then after each correction:
 
 ```json
 {
@@ -73,65 +83,150 @@ oncorep segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --weights in
 }
 ```
 
-Coordinates are RAS millimetres (`"space": "world"`), voxel indices of the reference image (`"voxel"`), or (z, y, x)
-indices of the network grid (`"grid"`). Initial prompts: `lassos` (`{"point": p, "axial": [...], "coronal": [...],
-"sagittal": [...]}`, closed polygons on the three planes through the point), `clicks`, `negative_clicks`, `box` (two
-opposite corners; the same z for a 2D box on one slice), `scribbles`, `negative_scribbles` (polylines). The network
-predicts from the initial prompts, then once after each correction, the previous mask becoming a prompt.
+To segment several lesions in one run, give a list. The images are preprocessed once, and `--out` becomes a label map
+in which lesion k has the value k (a voxel claimed by two lesions goes to the more probable one):
 
-In Python, a session encodes the images once and decodes once per interaction:
+```json
+{
+  "space": "world",
+  "lesions": [
+    {"box": [[-20.0, 31.0, 112.0], [4.5, 55.0, 112.0]]},
+    {"lassos": {"point": [60.0, 10.0, -35.0],
+                "axial":    [[52.0, 2.0, -35.0], [68.0, 2.0, -35.0], [68.0, 18.0, -35.0], [52.0, 18.0, -35.0]],
+                "coronal":  [[52.0, 10.0, -43.0], [68.0, 10.0, -43.0], [68.0, 10.0, -27.0], [52.0, 10.0, -27.0]],
+                "sagittal": [[60.0, 2.0, -43.0], [60.0, 18.0, -43.0], [60.0, 18.0, -27.0], [60.0, 2.0, -27.0]]}},
+    {"scribbles": [[[-80.0, -5.0, 20.0], [-74.0, -1.0, 20.0], [-69.0, 4.0, 20.0]]],
+     "corrections": [{"click": [-66.0, 6.0, 20.0], "positive": false}]}
+  ]
+}
+```
+
+| Key | Prompt |
+| --- | --- |
+| `clicks`, `negative_clicks` | points (balls of 2 mm) |
+| `box` | two opposite corners; give both the same z for a 2D box on one axial slice (as drawn in a viewer); the part outside the image is dropped |
+| `lassos` | `point` and three closed polygons, on the axial, coronal and sagittal planes through it |
+| `scribbles`, `negative_scribbles` | polylines, drawn one voxel thick |
+| `corrections` | applied one at a time: `{"click": p, "positive": bool}` or `{"scribble": [p, ...], "positive": bool}` |
+
+Coordinates can be given in three spaces:
+- `"world"` (the default): RAS millimetres, as in NIfTI;
+- `"voxel"`: (i, j, k) indices of the reference image;
+- `"grid"`: (z, y, x) indices of the network's grid.
+
+A lesion entry may set its own `"space"`.
+
+### Python
+
+A session encodes the images once and decodes once per interaction: about 0.1 s for the first prediction and 0.05 s
+for each correction on a GPU.
 
 ```python
 import oncorep
 
 volume = oncorep.load(["ct.nii.gz", "pet.nii.gz"], ["CT", "PET"])
-net = oncorep.load_network("interactive-v2", "cuda")
+net = oncorep.load_network("interactive", "cuda")
 session = oncorep.InteractiveSession(volume, net)
 
-zyx = volume.world_to_voxel([12.5, -40.0, 88.0])
-session.add_click(zyx)                       # or set_lassos, set_box, add_scribble
+zyx = volume.world_to_voxel([12.5, -40.0, 88.0]).round().astype(int)
+session.add_click(zyx)                       # or set_box, set_lassos, add_scribble
 session.predict()
 session.add_click(zyx + [0, 6, 0], positive=False)
 session.predict()
 volume.save(session.mask.astype("uint8"), "lesion.nii.gz", order=0, dtype="uint8")
+session.reset()                              # next lesion, same volume
 ```
 
-Behaviour worth knowing:
+For detection, `heat, prob = oncorep.infer(volume, oncorep.load_network("detector", "cuda"))` returns the heatmap and
+the probability, then `oncorep.candidates(heat, prob)` gives the candidates and `oncorep.lesions(prob)` the components.
 
-- **Block.** The network sees one block around the prompts: their extent plus 20 mm on each side, the smallest of
-  64 x 160 x 160, 96 x 192 x 192 or 128 x 256 x 256 voxels that holds it (larger extents: multiples of 32). The block
-  is chosen from the prompts only, never from an image analysis. A click alone gives the smallest block, so a lesion
-  reaching beyond the block (13 x 24 x 24 cm around the click) needs a box, lassos or a further prompt farther out. A prompt outside the block
-  moves the block (the new one also holds the current mask).
-- **Lassos (v1 and v2).** Within a tolerance of each lasso's contour (20 % of the cross-section's equivalent diameter,
-  2-6 mm) the lasso is treated as imprecise and snapped onto the lesion's edge; beyond it, it is a deliberate choice
-  and is kept on the drawn plane (`respect_lassos`, on by default). The planes are those of the network's axis-aligned
-  grid through the point.
-- **Previous mask.** After each prediction the mask becomes the "previous mask" prompt; `session.set_mask()` replaces
+### Good to know
+
+These points come from the paper's evaluation.
+
+- **Which prompt.**
+  - Three lassos give the most accurate masks, then a box, then a scribble or a click.
+  - Place corrections on the largest error, as in training and evaluation: positive where the lesion was missed,
+    negative where the mask spills over.
+  - Negative clicks placed at fixed spots around the lesion, away from any error, do not help.
+- **Scribbles.** Draw the stroke along the lesion's long axis, over most of its length. The model reads the stroke's
+  length as a hint of the lesion's size, so a short stroke on a large lesion gives an undersized mask.
+- **Large lesions.**
+  - The network sees one block around the prompts: their extent plus 20 mm on each side. The block is the smallest of
+    64 x 160 x 160, 96 x 192 x 192 or 128 x 256 x 256 voxels that holds it (multiples of 32 beyond that).
+  - A click alone therefore covers 13 x 24 x 24 cm around it. For a larger lesion, use a box or lassos, or add a
+    prompt farther out: a prompt outside the block moves the block, and the new block also holds the current mask.
+- **Sequences.**
+  - Give the PET whenever you have one: the PET carries most of the PET/CT result, and the CT alone does much worse.
+  - On brain metastases, T2 or FLAIR next to the T1c makes the interactive model include the surrounding oedema. To
+    segment the enhancing lesion, give the T1c alone. The detector, in contrast, does best with every sequence.
+- **Lassos.**
+  - Within a tolerance of each lasso's contour, the lasso is treated as imprecise and snapped onto the lesion's edge.
+    The tolerance is 20 % of the cross-section's equivalent diameter, between 2 and 6 mm.
+  - Beyond the tolerance, the lasso is taken as deliberate and kept on the drawn plane (`--no-respect-lassos` turns
+    this off).
+  - The planes are those of the network's axis-aligned grid through the point.
+- **Previous mask.** After each prediction, the mask becomes a prompt for the next one. `session.set_mask()` replaces
   it, for example with a mask the user edited.
-- **v1 networks** read lassos, clicks, boxes and the previous mask, not scribbles.
+
+## Speed
+
+Measured on an NVIDIA Quadro RTX 8000 (float16):
+
+| Case | Preprocessing | Detection | Interactive (first / each correction) |
+| --- | --- | --- | --- |
+| abdominal CT, 3 phases, 6 M voxels | 2 s | 1.5 s | 0.11 s / 0.05 s |
+| breast MR, 5 sequences, 3 M voxels | 10 s | 1 s | 0.14 s / 0.05 s |
+| PET/CT + 2 MR, limbs and trunk, 19 M voxels | 12 s | 2 s | 0.12 s / 0.06 s |
+
+Peak GPU memory is under 3 GiB for detection and 1.5 GiB for interactive segmentation.
 
 ## Weights
 
-`--weights` (and `oncorep.load_network`) takes a released name (`detector`, `interactive-v1`, `interactive-v2`,
-downloaded from the Hugging Face repository `HEMONCedric/IMPACT-OncoRep`, or `ONCOREP_HF_REPO`), a
-`hf://<user>/<repo>/<file>` path, or a local file: a release file, a KonfAI checkpoint or a bare state dict. The
-architecture is read from the weights. `oncorep export <checkpoint> <release.pt>` writes a release file.
+`--weights` (and `oncorep.load_network`) takes any of:
+- a released name, `detector` or `interactive`, downloaded from the Hugging Face repository `HCedric/IMPACT-OncoRep`
+  (or the one in `ONCOREP_HF_REPO`);
+- a `hf://<user>/<repo>/<file>` path;
+- a local file: a release file, a KonfAI checkpoint or a bare state dict.
+
+The architecture is read from the weights. Release files hold tensors and plain values only, and load with
+`torch.load(weights_only=True)`. `oncorep export <checkpoint> <release.pt>` writes a release file.
+
+## Training
+
+These are the KonfAI configurations exactly as the runs used them (internal paths replaced by `./store`):
+
+1. Detector:
+   - [stage 1](configs/detection/stage1_adamw.yml): from scratch, AdamW, epochs 0-1000;
+   - [stage 2](configs/detection/stage2_sgd.yml): SGD, epochs 1000-2000;
+   - [stage 3](configs/detection/stage3_finetune.yml): 150 epochs of fine-tuning on the training data extended with
+     further sources, with MR augmentations and single-sequence blocks. **Released `detector`: the EMA of epoch 150.**
+2. Interactive, from the released detector:
+   - [stage 1](configs/interactive/stage1_lassos.yml): three-lasso sessions, 200 epochs;
+   - [stage 2](configs/interactive/stage2_clicks_boxes_scribbles.yml): click, box and scribble sessions with simulated
+     corrections, 150 epochs from stage 1's EMA of epoch 175. **Released `interactive`: the EMA of epoch 150.**
 
 ## Method in short
 
-- **Network** (`oncorep/model.py`): each present sequence goes alone through one shared 3D residual encoder (nnU-Net
-  ResEnc layout, 6 stages, 16-160 channels, 9.3 M parameters); at every stage the sequences' features are pooled by
-  mean and max and projected back, so the network accepts any number and order of sequences; one U-Net decoder outputs
-  2 segmentation logits and 1 lesion-centre heatmap logit.
-- **Detector**: trained from scratch for 2000 epochs of 1000 iterations (blocks of 64 x 160 x 160 voxels, batch 4) on
-  segmentation (Dice + cross-entropy, per-lesion Dice, deep supervision), a CenterNet heatmap and a false-positive
-  loss far from lesions, with mined hard negatives and positives; AdamW then SGD (see the configurations).
-- **Interactive**: a prompt encoder adds the prompts' features to the image features of every stage through gates
-  that start at 0, so fine-tuning starts from the detector's behaviour. Prompt channels: lasso, lasso validity,
-  positive clicks, box, negative clicks, previous mask, positive scribbles, negative scribbles. v1 learns from
-  simulated lassos at four levels of care, including deliberate 3D edits; v2 is trained on simulated sessions whose
-  corrections are chosen from the network's own predictions during training (as in SAM and nnInteractive).
+- **Network** (`oncorep/model.py`):
+  - Each present sequence goes alone through one shared 3D residual encoder: the nnU-Net ResEnc layout, 6 stages of
+    16-160 channels.
+  - At every stage, the sequences' features are pooled by mean and max, then projected back. The network therefore
+    accepts any number and order of sequences.
+  - One U-Net decoder outputs 2 segmentation logits and 1 lesion-centre heatmap logit.
+  - Size: 27.1 M parameters, 30.7 M with the prompt encoder.
+- **Detector**: trained on blocks of 64 x 160 x 160 voxels, with batches of 4. The losses:
+  - segmentation: Dice + cross-entropy, a per-lesion Dice and deep supervision;
+  - a CenterNet heatmap;
+  - a false-positive loss far from the lesions.
+
+  Hard negatives and hard positives are mined during training.
+- **Interactive**:
+  - A prompt encoder adds the prompts' features to the image features of every stage, through gates that start at 0.
+    Training therefore starts from the detector's behaviour.
+  - Prompt channels: lasso, lasso validity, positive clicks, box, negative clicks, previous mask, positive scribbles
+    and negative scribbles.
+  - Corrections are simulated from the network's own predictions during training, as in SAM and nnInteractive.
 
 ## Repository
 
@@ -142,7 +237,7 @@ oncorep/
   detection.py       sliding-window inference, candidates, lesion components
   prompts.py         lassos, clicks, boxes, scribbles -> prompt channels; the lasso contract
   interactive.py     InteractiveSession
-  weights.py         checkpoint loading, Hugging Face download, release export
+  weights.py         weight loading, Hugging Face download, release export
   cli.py             oncorep detect | segment | export
 configs/             KonfAI training configurations, exactly as run
 tests/               python -m unittest discover tests

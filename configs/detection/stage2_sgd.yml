@@ -1,9 +1,9 @@
 # IMPACT-OncoRep detector, stage 2 (epochs 1000-2000): stage 1 continued from its EMA weights of epoch 1000, with a
 # fresh optimiser: SGD as nnU-Net (Nesterov, momentum 0.99, weight decay 3e-5), poly decay from lr 1e-3 to 0 over the
 # remaining 1M iterations, no warmup (AdamW's segmentation was degrading on validation after epoch 600). Everything
-# else as stage 1. The released detector is the EMA of the last epoch (2000).
+# else as stage 1. Stage 3 (stage3_finetune.yml) continues from the EMA weights of epoch 2000.
 # Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network
-# wrapper (model:LesionFusionNet = oncorep.model.FusionUNet as a KonfAI network), to be released with the final weights.
+# wrapper (model:LesionFusionNet = oncorep.model.FusionUNet as a KonfAI network), to be released with the training code.
 # "store" is the training data store (cases preprocessed as in oncorep.preprocessing). This file is the configuration
 # exactly as the run used it (KonfAI writes every default out).
 Trainer:

@@ -1,14 +1,16 @@
 """User prompts and the network's prompt channels.
 
-Interactive v1: three LASSOS on orthogonal planes through one point of the lesion (axial: z fixed, coronal: y fixed,
-sagittal: x fixed). The contract: within a TOLERANCE of each lasso's contour (20 % of the cross-section's equivalent
-diameter, 2-6 mm) the lasso is imprecise and the network snaps it onto the lesion's edge; beyond it, the lasso is the
-user's decision and is kept (respect_lassos enforces it on a prediction).
-Interactive v2 adds positive and negative clicks (balls of CLICK_RADIUS_MM), a box (2D on one slice or 3D), positive
-and negative scribbles (one-voxel strokes) and the previous mask, used to designate a lesion and to correct it.
+- LASSOS: three closed contours on orthogonal planes through one point of the lesion (axial: z fixed, coronal: y fixed,
+  sagittal: x fixed). The contract: within a TOLERANCE of each lasso's contour (20 % of the cross-section's equivalent
+  diameter, 2-6 mm) the lasso is imprecise and the network snaps it onto the lesion's edge; beyond it, the lasso is the
+  user's decision and is kept (respect_lassos enforces it on a prediction).
+- CLICKS, positive or negative: balls of CLICK_RADIUS_MM.
+- BOX: 2D on one axial slice, or 3D.
+- SCRIBBLES, positive or negative: one-voxel strokes (polylines joined voxel by voxel).
+- the PREVIOUS MASK: the last prediction, or a mask the user edited.
 
-PROMPT_CHANNELS is the order of the channels; a v1 network has the first V1_PROMPT_CHANNELS (no scribbles).
-Coordinates are (z, y, x) voxels of the network grid (preprocessing.Volume), the planes' pixel spacing is the grid's:
+PROMPT_CHANNELS is the order of the network's channels (a network with fewer reads the first ones).
+Coordinates are (z, y, x) voxels of the network grid (preprocessing.Volume); the planes' pixel spacing is the grid's:
 axial (Y, X) 1.5 x 1.5 mm, coronal (Z, X) and sagittal (Z, Y) 2 x 1.5 mm.
 """
 from dataclasses import dataclass
@@ -19,7 +21,6 @@ from scipy import ndimage
 from .preprocessing import SPACING_ZYX
 
 PROMPT_CHANNELS = ("lasso", "lasso_valid", "point", "box", "negative", "previous", "scribble", "scribble_negative")
-V1_PROMPT_CHANNELS = 6
 PLANES = ("axial", "coronal", "sagittal")  # the fixed axis is 0, 1, 2
 CLICK_RADIUS_MM = 2.0
 TOLERANCE_FRACTION, TOLERANCE_MIN_MM, TOLERANCE_MAX_MM = 0.2, 2.0, 6.0

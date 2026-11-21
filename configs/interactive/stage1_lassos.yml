@@ -1,21 +1,22 @@
-# IMPACT-OncoRep interactive v2: the v1 network fine-tuned to designate a lesion with a click, a box (2D or 3D) or a
-# scribble, to refine it with corrections (positive or negative clicks and scribbles) on the previous mask, and to
-# continue a v1 session (three lassos).
-# - Starts from the v1 EMA weights (epoch 137) with two more prompt channels, the scribbles, at zero weight (8 prompt
-#   channels: lasso, lasso validity, positive clicks, box, negative clicks, previous mask, positive scribbles,
-#   negative scribbles).
-# - Sessions: v1 25 % (lassos, no correction, keeps the lasso fidelity), v2 60 % (click 40 / box 30 / scribble 30 %,
-#   then 0-4 corrections), resume of a v1 session 15 % (at least one correction). Corrections (a scribble 30 % of the
-#   time, else a click, on the largest error most of the time) are simulated inside the network's forward pass with
-#   its current weights (iterative training as SAM and nnInteractive: images encoded once, k decoder passes without
-#   gradient, the binary prediction becoming the previous mask), k drawn per batch.
-# - Block from the initial gesture alone, as v1. Losses and optimisation as v1.
-# Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network
-# wrapper (model:LesionFusionNet = oncorep.model.FusionUNet as a KonfAI network), to be released with the final weights.
-# "store" is the training data store (cases preprocessed as in oncorep.preprocessing). This file is the configuration
-# exactly as the run used it (KonfAI writes every default out).
+# IMPACT-OncoRep interactive, stage 1 (lassos): the released detector (stage 3, epoch 150) with a prompt encoder whose
+# gates start at 0 (8 prompt channels: lasso, lasso validity, positive clicks, box, negative clicks, previous mask,
+# positive scribbles, negative scribbles; this stage fills the first two), trained to rebuild one lesion in 3D from
+# three orthogonal lassos through one point, snapping small imprecisions onto the lesion's edge and keeping the user's
+# deliberate edits (beyond a tolerance of 20 % of the cross-section's equivalent diameter, 2-6 mm).
+# - One lesion a block, the block chosen from the lassos alone (never from the lesion): 64 x 160 x 160 (batch 4),
+#   96 x 192 x 192 (2) or 128 x 256 x 256 (1). Simulated lassos at four levels: exact 10 %, careful 45 %, sloppy 20 %,
+#   deliberate 3D edit 25 %; a quarter of the lassos widened by 1-2 pixels within the tolerance (LE_LASSO_WIDE=0.25);
+#   MR augmentations (LE_MR_AUG=1) and one sequence kept alone in 30 % of the blocks (LE_SINGLE_PROB=0.3).
+# - Losses: cross-entropy over the block, one Dice per block, deep supervision 1/2 and 1/4, and the lasso fidelity
+#   (PlaneCE 0.5: cross-entropy on the decided pixels of the drawn planes). The heatmap head is not trained.
+# - SGD (Nesterov, momentum 0.99, weight decay 3e-5), lr 1e-3, 1000 iterations of warmup, poly to 0 over 200 epochs of
+#   1000 iterations, EMA 0.999. Stage 2 starts from this run's EMA weights at epoch 175.
+# Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network wrapper (model:LesionFusionNet =
+# oncorep.model.FusionUNet as a KonfAI network), to be released with the training code. "store" is the training data
+# store (cases preprocessed as in oncorep.preprocessing). This file is the configuration exactly as the run used it
+# (KonfAI writes every default out); the LE_* settings named above are environment flags of the training code.
 Trainer:
-  train_name: LesionInteractive_v2
+  train_name: LesionInteractive_v1
   manual_seed: 42
   epochs: 200             # one epoch = 1000 iterations of 1, 2 or 4 blocks
   it_validation: None     # validate at the end of every epoch
@@ -38,9 +39,7 @@ Trainer:
       features: [16, 32, 64, 128, 160, 160]   # "ResEnc S", as the detector
       blocks: [1, 3, 4, 6, 6, 6]
       deep_supervision: 2
-      prompt_channels: 8      # prompts.PROMPT_CHANNELS: lasso, lasso_valid, point, box, negative, previous,
-                              # scribble, scribble_negative
-      rollout: true           # inputs rollout and session: the simulated corrections
+      prompt_channels: 8      # oncorep.prompts.PROMPT_CHANNELS
       optimizer:
         name: SGD
         lr: 1.0e-03
@@ -136,6 +135,7 @@ Trainer:
                   dice_weight: 1.0
                   ce_weight: 1.0
                   smooth: 1.0
+      rollout: false
   Dataset:
     groups_src:
       image: {groups_dest: {image: {transforms: None, patch_transforms: None, 
@@ -144,10 +144,6 @@ Trainer:
             is_input: true}}}
       prompt: {groups_dest: {prompt: {transforms: None, patch_transforms: None, 
               is_input: true}}}
-      rollout: {groups_dest: {rollout: {transforms: None, patch_transforms: None,
-            is_input: true}}}
-      session: {groups_dest: {session: {transforms: None, patch_transforms: None,
-            is_input: true}}}
       seg: {groups_dest: {seg: {transforms: None, patch_transforms: None, 
               is_input: false}}}
       segsup: {groups_dest: {segsup: {transforms: None, patch_transforms: None, 

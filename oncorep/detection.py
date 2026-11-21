@@ -48,7 +48,7 @@ def autocast(device: torch.device):
     return torch.autocast("cuda", enabled=device.type == "cuda")
 
 
-@torch.no_grad()
+@torch.inference_mode()
 def infer(volume: Volume, nets, device=None, flip: bool = False, size=BLOCK_ZYX, step: float = 0.5,
           batch: int = 2, progress=None) -> tuple[np.ndarray, np.ndarray]:
     """(heat, lesion probability), float32 (Z, Y, X), averaged over the networks and the mirror."""
@@ -116,12 +116,15 @@ def infer(volume: Volume, nets, device=None, flip: bool = False, size=BLOCK_ZYX,
 def suppress(points):
     """Greedy CAND_MM suppression of [(score, z, y, x)], strongest first, at most MAX_CANDIDATES."""
     kept, sp = [], np.array(SPACING_ZYX)
+    where = np.empty((MAX_CANDIDATES, 3))
     for score, *p in sorted(points, key=lambda q: -q[0]):
         p = np.array(p)
-        if all(np.sum(((p - np.array(q[1:])) * sp) ** 2) >= CAND_MM ** 2 for q in kept):
-            kept.append((float(score), *map(int, p)))
-            if len(kept) >= MAX_CANDIDATES:
-                break
+        if kept and (((where[:len(kept)] - p) * sp) ** 2).sum(1).min() < CAND_MM ** 2:
+            continue
+        where[len(kept)] = p
+        kept.append((float(score), *map(int, p)))
+        if len(kept) >= MAX_CANDIDATES:
+            break
     return kept
 
 
@@ -133,37 +136,57 @@ def heat_candidates(heat: np.ndarray):
     return suppress([(float(heat[z, y, x]), z, y, x) for z, y, x in zip(zz, yy, xx)])
 
 
-def seg_candidates(prob: np.ndarray):
-    """[(score, z, y, x)] one per connected component of prob >= SEG_THRESHOLD, at its most probable voxel."""
-    comp, n = ndimage.label(prob >= SEG_THRESHOLD, structure=np.ones((3, 3, 3), bool))
+def peaks(prob: np.ndarray, comp: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """(peak voxel (n, 3), peak probability (n,)) of components 1..n of comp: each one's most probable voxel, ties to
+    the first in C order (ndimage.maximum_position sorts the whole volume and breaks ties by that unstable sort)."""
+    flat = np.flatnonzero(comp)
+    labs, vals = comp.ravel()[flat], prob.ravel()[flat]
+    order = np.lexsort((flat, -vals, labs))
+    first = order[np.r_[0, np.flatnonzero(np.diff(labs[order])) + 1]]
+    assert len(first) == n
+    return np.stack(np.unravel_index(flat[first], comp.shape), 1), vals[first]
+
+
+def components(prob: np.ndarray, threshold: float = SEG_THRESHOLD) -> tuple[np.ndarray, int]:
+    """26-connected components of prob >= threshold."""
+    return ndimage.label(prob >= threshold, structure=np.ones((3, 3, 3), bool))
+
+
+def seg_candidates(prob: np.ndarray, comp=None):
+    """[(score, z, y, x)] one per connected component of prob >= SEG_THRESHOLD, at its most probable voxel; comp: those
+    components (components(prob)) when already computed."""
+    comp, n = components(prob) if comp is None else comp
     if not n:
         return []
-    points = [(float(prob[p]), *map(int, p)) for p in ndimage.maximum_position(prob, comp, range(1, n + 1))]
+    where, score = peaks(prob, comp, n)
+    points = [(float(v), *map(int, p)) for p, v in zip(where, score)]
     return sorted(points, key=lambda q: -q[0])[:MAX_CANDIDATES]
 
 
-def candidates(heat: np.ndarray, prob: np.ndarray, mode: str = "union"):
-    """[(score, z, y, x)] lesion candidates, strongest first (module docstring)."""
+def candidates(heat: np.ndarray, prob: np.ndarray, mode: str = "union", comp=None):
+    """[(score, z, y, x)] lesion candidates, strongest first (module docstring); comp: components(prob) when already
+    computed."""
     if mode == "heat":
         return heat_candidates(heat)
     if mode == "seg":
-        return seg_candidates(prob)
+        return seg_candidates(prob, comp)
     if mode != "union":
         raise ValueError(f"mode {mode!r}: one of {MODES}")
-    points = heat_candidates(heat) + seg_candidates(prob)
+    points = heat_candidates(heat) + seg_candidates(prob, comp)
     return suppress([(max(float(heat[z, y, x]), float(prob[z, y, x])), z, y, x) for _, z, y, x in points])
 
 
-def lesions(prob: np.ndarray, threshold: float = SEG_THRESHOLD) -> tuple[np.ndarray, list[dict]]:
-    """(instance labels (Z, Y, X) uint16, one dict per instance: id, voxels, volume_ml, peak probability and its voxel)
-    of the lesion probability's connected components (26-connected) at threshold."""
-    comp, n = ndimage.label(prob >= threshold, structure=np.ones((3, 3, 3), bool))
+def lesions(prob: np.ndarray, threshold: float = SEG_THRESHOLD, comp=None) -> tuple[np.ndarray, list[dict]]:
+    """(instance labels (Z, Y, X), uint16, uint32 beyond 65535 instances; one dict per instance: id, voxels, volume_ml,
+    peak probability and its voxel) of the lesion probability's connected components (26-connected) at threshold;
+    comp: components(prob, threshold) when already computed."""
+    comp, n = components(prob, threshold) if comp is None else comp
+    dtype = np.uint16 if n <= np.iinfo(np.uint16).max else np.uint32
     if not n:
-        return comp.astype(np.uint16), []
-    ids = range(1, n + 1)
-    counts = ndimage.sum_labels(np.ones_like(comp, np.uint8), comp, ids)
-    peaks = ndimage.maximum_position(prob, comp, ids)
+        return comp.astype(dtype), []
+    counts = np.bincount(comp.ravel(), minlength=n + 1)[1:]
+    where, score = peaks(prob, comp, n)
     voxel_ml = float(np.prod(SPACING_ZYX)) / 1000.0
-    info = [{"id": i, "voxels": int(c), "volume_ml": round(float(c) * voxel_ml, 3),
-             "peak": round(float(prob[p]), 4), "peak_zyx": [int(v) for v in p]} for i, c, p in zip(ids, counts, peaks)]
-    return comp.astype(np.uint16), info
+    info = [{"id": i, "voxels": int(c), "volume_ml": round(float(c) * voxel_ml, 3), "peak": round(float(v), 4),
+             "peak_zyx": [int(x) for x in p]} for i, c, p, v in zip(range(1, n + 1), counts, where, score)]
+    return comp.astype(dtype), info

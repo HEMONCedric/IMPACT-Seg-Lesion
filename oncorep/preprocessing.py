@@ -132,6 +132,74 @@ def target_grid(affine: np.ndarray, lo, hi) -> tuple[np.ndarray, tuple[int, int,
     return aff, tuple(int(s) for s in shape)
 
 
+# Binary morphology with the 6-neighbour cross (scipy.ndimage's default structure, outside the array = 0), written
+# as array shifts: the same result as ndimage.binary_erosion / binary_dilation (iterations=k), several times faster
+# on whole-body volumes (tests/test_inference.py checks the equality).
+
+def _halves(ndim: int, axis: int):
+    """The index tuples of [1:] and [:-1] along axis."""
+    lo, hi = [slice(None)] * ndim, [slice(None)] * ndim
+    lo[axis], hi[axis] = slice(1, None), slice(None, -1)
+    return tuple(lo), tuple(hi)
+
+
+def _cross(m: np.ndarray, iterations: int, erosion: bool) -> np.ndarray:
+    m = np.asarray(m, bool)
+    if m.flags.f_contiguous and not m.flags.c_contiguous:  # nibabel's arrays: work on the C-ordered transpose (the
+        return _cross(m.T, iterations, erosion).T          # cross is symmetric), mixed orders make the shifts slow
+    m = np.ascontiguousarray(m)
+    for _ in range(iterations):
+        out = m.copy()
+        for axis in range(m.ndim):
+            lo, hi = _halves(m.ndim, axis)
+            if erosion:
+                out[lo] &= m[hi]
+                out[hi] &= m[lo]
+                edge = [slice(None)] * m.ndim
+                for i in (0, -1):
+                    edge[axis] = i
+                    out[tuple(edge)] = False
+            else:
+                out[lo] |= m[hi]
+                out[hi] |= m[lo]
+        m = out
+    return m
+
+
+def _label(m: np.ndarray, structure=None) -> tuple[np.ndarray, int]:
+    """ndimage.label on the C-ordered view (several times faster on nibabel's Fortran-ordered arrays); the components
+    are the same, only their numbering may differ."""
+    if m.flags.f_contiguous and not m.flags.c_contiguous:
+        lab, n = ndimage.label(m.T, structure=None if structure is None else np.transpose(structure))
+        return lab.T, n
+    return ndimage.label(m, structure=structure)
+
+
+def erode(m: np.ndarray, iterations: int = 1) -> np.ndarray:
+    """ndimage.binary_erosion(m, iterations=iterations)."""
+    return _cross(m, iterations, True)
+
+
+def dilate(m: np.ndarray, iterations: int = 1) -> np.ndarray:
+    """ndimage.binary_dilation(m, iterations=iterations)."""
+    return _cross(m, iterations, False)
+
+
+def fill_holes_axial(m: np.ndarray) -> np.ndarray:
+    """ndimage.binary_fill_holes on every axial slice m[:, :, k] of an (x, y, z) mask, with one 3D labelling: the
+    background components (4-connected within their slice) that do not reach the slice's edge are holes."""
+    st = np.zeros((3, 3, 3), bool)
+    st[:, 1, 1] = st[1, :, 1] = True
+    lab, n = _label(~m, structure=st)
+    if not n:
+        return m.copy()
+    outside = np.zeros(n + 1, bool)
+    for face in (lab[0], lab[-1], lab[:, 0], lab[:, -1]):
+        outside[np.unique(face)] = True
+    outside[0] = True  # label 0: the mask itself
+    return m | ~outside[lab]
+
+
 def body_mask(a: np.ndarray, modality: str) -> np.ndarray:
     """Rough body mask: threshold (CT -500 HU; MR and PET 10 % of the 99th percentile, smoothed), largest component,
     axial hole filling."""
@@ -141,28 +209,28 @@ def body_mask(a: np.ndarray, modality: str) -> np.ndarray:
     else:
         s = ndimage.gaussian_filter(a, 1.5)
         m = s > 0.1 * float(np.percentile(s, 99))
-        m = ndimage.binary_opening(m, iterations=2)
-    lab, n = ndimage.label(m)
+        m = dilate(erode(m, 2), 2)  # opening
+    lab, n = _label(m)
     if n == 0:
         return m
-    m = lab == (np.argmax(np.bincount(lab.ravel())[1:]) + 1)
+    m = lab == (np.argmax(np.bincount(lab.ravel(order="K"))[1:]) + 1)
     if modality != "CT":
-        m = ndimage.binary_closing(np.pad(m, 4), iterations=4)[4:-4, 4:-4, 4:-4]
-    for z in range(m.shape[2]):
-        m[:, :, z] = ndimage.binary_fill_holes(m[:, :, z])
-    return m
+        m = erode(dilate(np.pad(m, 4), 4), 4)[4:-4, 4:-4, 4:-4]  # closing
+    return fill_holes_axial(m)
 
 
 def field_of_view(a: np.ndarray) -> np.ndarray:
     """In-view mask of a sequence resampled onto the reference: its constant fill (the array minimum) connected to the
     volume border is out of view; a 2-voxel opening keeps thin real structures at that value from bridging."""
-    fill = ndimage.binary_opening(a == a.min(), iterations=2)
-    lab, n = ndimage.label(fill)
+    fill = dilate(erode(a == a.min(), 2), 2)  # opening
+    lab, n = _label(fill)
     if not n:
         return np.ones(a.shape, bool)
-    border = np.unique(np.concatenate([lab[0].ravel(), lab[-1].ravel(), lab[:, 0].ravel(), lab[:, -1].ravel(),
-                                       lab[:, :, 0].ravel(), lab[:, :, -1].ravel()]))
-    return ~np.isin(lab, border[border > 0])
+    border = np.zeros(n + 1, bool)
+    for face in (lab[0], lab[-1], lab[:, 0], lab[:, -1], lab[:, :, 0], lab[:, :, -1]):
+        border[np.unique(face)] = True
+    border[0] = False
+    return ~border[lab]
 
 
 def normalise(a: np.ndarray, modality: str, body: np.ndarray) -> tuple[np.ndarray, dict]:
@@ -216,10 +284,10 @@ def load(paths, modalities, names=None, ref_view: bool = True) -> Volume:
     body_i = next((i for i, m in enumerate(modalities) if m == "CT"), 0)
     body = body_mask(arrays[body_i], "CT" if modalities[body_i] == "CT" else "MR")
     if body.any():
-        idx = np.argwhere(body)
+        ext = [np.flatnonzero(body.any(axis=tuple(j for j in range(3) if j != i))) for i in range(3)]
         m = np.ceil(MARGIN_MM / np.linalg.norm(ref_aff[:3, :3], axis=0)).astype(int)
-        lo = np.maximum(idx.min(0) - m, 0)
-        hi = np.minimum(idx.max(0) + 1 + m, ref_shape)
+        lo = np.maximum(np.array([e[0] for e in ext]) - m, 0)
+        hi = np.minimum(np.array([e[-1] for e in ext]) + 1 + m, ref_shape)
     else:
         lo, hi = np.zeros(3, int), np.array(ref_shape)
     out_aff, out_shape = target_grid(ref_aff, lo, hi)

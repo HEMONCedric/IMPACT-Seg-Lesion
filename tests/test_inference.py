@@ -8,7 +8,9 @@ import nibabel as nib
 import numpy as np
 import torch
 
-from oncorep import cli, detection, prompts
+from scipy import ndimage
+
+from oncorep import cli, detection, preprocessing, prompts, weights
 from oncorep.interactive import BLOCKS, InteractiveSession, gesture_block
 from oncorep.model import FusionUNet
 from oncorep.preprocessing import SLOPE, load
@@ -94,6 +96,22 @@ class PreprocessingTests(Base):
         self.assertEqual(back.shape, nib.load(str(self.ct)).shape)
 
 
+class MorphologyTests(unittest.TestCase):
+    def test_same_as_scipy(self):
+        rng = np.random.default_rng(0)
+        for t in range(20):
+            m = rng.random(tuple(rng.integers(1, 20, 3))) < rng.uniform(0.3, 0.9)
+            if t % 2:
+                m = np.asfortranarray(m)  # nibabel's layout
+            for k in (1, 2, 4):
+                self.assertTrue(np.array_equal(preprocessing.erode(m, k), ndimage.binary_erosion(m, iterations=k)))
+                self.assertTrue(np.array_equal(preprocessing.dilate(m, k), ndimage.binary_dilation(m, iterations=k)))
+            ref = m.copy()
+            for z in range(m.shape[2]):
+                ref[:, :, z] = ndimage.binary_fill_holes(m[:, :, z])
+            self.assertTrue(np.array_equal(preprocessing.fill_holes_axial(m), ref))
+
+
 class WeightsTests(Base):
     def test_konfai_checkpoint_and_release(self):
         net = tiny_net()
@@ -116,6 +134,8 @@ class WeightsTests(Base):
         again = load_network(self.root / "release.pt")
         with torch.no_grad():
             self.assertTrue(torch.allclose(net(x, p, c), again(x, p, c)))
+        torch.load(self.root / "release.pt", weights_only=True)  # a release file holds tensors and plain values only
+        self.assertEqual(set(weights.MODELS), {"detector", "interactive"})
 
 
 class DetectionTests(Base):
@@ -132,6 +152,34 @@ class DetectionTests(Base):
         labels, info = detection.lesions(prob, 0.5)
         self.assertEqual(labels.shape, self.volume.shape)
         self.assertEqual(len(info), int(labels.max()))
+        for mode in detection.MODES:  # sharing the components gives the same candidates
+            self.assertEqual(detection.candidates(heat, prob, mode, detection.components(prob)),
+                             detection.candidates(heat, prob, mode))
+
+    def test_peaks(self):
+        rng = np.random.default_rng(1)
+        for t in range(10):
+            prob = rng.random((20, 30, 30)).astype(np.float32)
+            if t % 2:
+                prob = (np.round(prob * 4) / 4).astype(np.float32)  # ties
+            comp, n = detection.components(prob)
+            where, score = detection.peaks(prob, comp, n)
+            best = ndimage.maximum(prob, comp, range(1, n + 1))
+            self.assertTrue(np.array_equal(score, np.asarray(best, np.float32)))
+            for i, z in enumerate(where, 1):
+                self.assertEqual(comp[tuple(z)], i)
+                tied = np.flatnonzero((comp == i).ravel() & (prob.ravel() == score[i - 1]))
+                self.assertEqual(np.ravel_multi_index(tuple(z), comp.shape), tied[0])  # ties: the first in C order
+
+    def test_suppress(self):
+        rng = np.random.default_rng(2)
+        pts = [(float(rng.random()), *map(int, rng.integers(0, [40, 60, 60]))) for _ in range(2000)]
+        kept = detection.suppress(pts)
+        self.assertLessEqual(len(kept), detection.MAX_CANDIDATES)
+        sp = np.array(detection.SPACING_ZYX)
+        xyz = np.array([k[1:] for k in kept]) * sp
+        d = np.sqrt(((xyz[:, None] - xyz[None]) ** 2).sum(-1)) + np.eye(len(kept)) * 1e9
+        self.assertGreaterEqual(d.min(), detection.CAND_MM)
 
 
 class PromptTests(unittest.TestCase):
@@ -185,7 +233,16 @@ class InteractiveTests(Base):
         self.assertEqual(session.corner, corner)  # same block, images not encoded again
         self.assertEqual(session.probability().shape, v.shape)
 
-    def test_v1_network(self):
+    def test_box_clipped(self):
+        v = self.volume
+        session = InteractiveSession(v, tiny_net(), "cpu")
+        session.set_box((-5, -5, -5), (3, 10, 10))
+        self.assertTrue(np.array_equal(session.box[0], [0, 0, 0]))
+        with self.assertRaises(ValueError):
+            session.set_box((-9, -9, -9), (-1, 5, 5))
+        session.predict()
+
+    def test_six_channel_network(self):
         session = InteractiveSession(self.volume, tiny_net(prompt_channels=6), "cpu")
         with self.assertRaises(ValueError):
             session.add_scribble([[5, 5, 5]])
@@ -232,6 +289,18 @@ class CliTests(Base):
                   str(self.root / "det"), "--device", "cpu"])
         for name in ("heat.nii.gz", "probability.nii.gz", "lesions.nii.gz", "candidates.csv", "lesions.json"):
             self.assertTrue((self.root / "det" / name).exists(), name)
+        # several lesions in one file: a label map
+        c = self.centre_mm.tolist()
+        spec = {"space": "world", "lesions": [{"clicks": [c]}, {"box": [(self.centre_mm - 6).tolist(),
+                                                                         (self.centre_mm + 6).tolist()]},
+                                              {"space": "grid", "scribbles": [[[10, 20, 20], [10, 25, 30]]]}]}
+        pj.write_text(json.dumps(spec))
+        out = self.root / "labels.nii.gz"
+        cli.main(["segment", "--images", str(self.ct), "--modalities", "CT", "--weights", str(w), "--prompts", str(pj),
+                  "--out", str(out), "--probability", str(self.root / "probs.nii.gz"), "--device", "cpu"])
+        lab = np.asanyarray(nib.load(str(out)).dataobj)
+        self.assertEqual(lab.dtype, np.uint16)
+        self.assertLessEqual(int(lab.max()), 3)
 
 
 if __name__ == "__main__":
