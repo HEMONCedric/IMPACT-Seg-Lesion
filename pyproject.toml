@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "impact-oncorep"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lesion detection and interactive lesion segmentation in CT, MR and PET (inference code and training configurations)"
 readme = "README.md"
 requires-python = ">=3.10"

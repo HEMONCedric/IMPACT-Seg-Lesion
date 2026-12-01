@@ -1,14 +1,26 @@
-# IMPACT-OncoRep interactive, stage 2 (the released interactive model): stage 1 (EMA weights of epoch 175) trained to
-# designate a lesion with a click, a box (2D or 3D) or a scribble, to refine it with corrections (positive or negative
-# clicks and scribbles) on the previous mask, and to keep reading three lassos.
-# - Sessions: lassos 25 % (no correction, keeps the lasso fidelity), click / box / scribble 60 % (40 / 30 / 30 %, then
-#   0-4 corrections), lassos then corrections 15 % (at least one). Corrections (a scribble 30 % of the time, else a
-#   click, on the largest error most of the time) are simulated inside the network's forward pass with its current
-#   weights (iterative training as SAM and nnInteractive: images encoded once, k decoder passes without gradient, the
-#   binary prediction becoming the previous mask), k drawn per batch.
+# IMPACT-OncoRep interactive, stage 2 (the released interactive model, 0.3.0): stage 1 (EMA weights of its last epoch,
+# 200) trained to designate a lesion with a click, a box (2D or 3D) or a scribble, drawn on an axial, coronal or
+# sagittal slice, to refine it with corrections (positive or negative clicks and scribbles) on the previous mask, and to
+# keep reading three lassos.
+# - Sessions (LE_SESSION_SHARE=0.3,0.45,0.15,0.1): lassos 30 % (no correction, keeps the lasso fidelity), click / box /
+#   scribble 45 % (40 / 30 / 30 %, then 0-6 corrections, LE_MAX_STEPS=6), lassos then corrections 15 % (at least one),
+#   and 10 % sessions that start from a mask made elsewhere (the reference grown or shrunk by up to 4 mm, cut by a plane
+#   or given a leak) followed by at least one correction. Corrections (a scribble 30 % of the time, else a click, on
+#   the largest error most of the time; the sign drawn evenly in 30 % of the steps where the mask both misses and
+#   exceeds the lesion, LE_SIGN_BALANCE=0.3) are simulated inside the network's forward pass with its current weights
+#   (iterative training as SAM and nnInteractive: images encoded once, k decoder passes without gradient, the binary
+#   prediction becoming the previous mask), k drawn per batch.
+# - Gestures on the slice a reader would view: axial 60 %, coronal 20 %, sagittal 20 % (LE_PLANE_SHARE=0.6,0.2,0.2);
+#   initial clicks anywhere in the cross-section 30 % of the time (LE_EDGE_CLICK=0.3); short scribbles over 10-35 % of
+#   the lesion 20 % of the time (LE_SHORT_SCRIBBLE=0.2).
+# - Against a learnt size prior (LE_ZOOM=1): lesions of 10 mL or more magnified x1.15-2 in 30 % of the samples (apparent
+#   volume at most 3 L), lesions of 5 mL or more shrunk x0.75-0.95 in 10 %; 3 % of the lesion draws added from the
+#   lesions of 250 mL or more (LE_BIG_SHARE=0.03). Cone-beam CT degradations in 15 % of the CT blocks (LE_CBCT_P=0.15).
+#   Peritumoural oedema trained as background in the brain MR datasets (LE_OEDEMA_BACKGROUND).
 # - Block from the initial gesture alone, as stage 1; the same augmentations and lasso widening (LE_MR_AUG=1,
-#   LE_LASSO_WIDE=0.25, LE_SINGLE_PROB=0.3). Losses and optimisation as stage 1, over 150 epochs. The released
-#   interactive model is the EMA of epoch 150.
+#   LE_LASSO_WIDE=0.25, LE_SINGLE_PROB=0.3). Losses and optimisation as stage 1, over 300 epochs. The released
+#   interactive model is the EMA of epoch 300. (Release 0.2.0: 150 epochs from stage 1's EMA of epoch 175, axial gestures
+#   only, 0-4 corrections, none of the size, CBCT or oedema settings; see the git history.)
 # Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network wrapper (model:LesionFusionNet =
 # oncorep.model.FusionUNet as a KonfAI network), to be released with the training code. "store" is the training data
 # store (cases preprocessed as in oncorep.preprocessing). This file is the configuration exactly as the run used it
@@ -16,7 +28,7 @@
 Trainer:
   train_name: LesionInteractive_v2
   manual_seed: 42
-  epochs: 150             # one epoch = 1000 iterations of 1, 2 or 4 blocks
+  epochs: 300             # one epoch = 1000 iterations of 1, 2 or 4 blocks
   it_validation: None     # validate at the end of every epoch
   it_lr_update: 1         # the poly schedule steps every iteration
   autocast: true
@@ -54,7 +66,7 @@ Trainer:
       schedulers:
         lr_schedule:WarmupPoly:
           warmup_steps: 1000
-          max_steps: 150000   # 150 epochs x 1000 iterations
+          max_steps: 300000   # 300 epochs x 1000 iterations
           exponent: 0.9
           nb_step: 0
           last_epoch: -1

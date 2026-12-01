@@ -104,7 +104,7 @@ in which lesion k has the value k (a voxel claimed by two lesions goes to the mo
 | Key | Prompt |
 | --- | --- |
 | `clicks`, `negative_clicks` | points (balls of 2 mm) |
-| `box` | two opposite corners; give both the same z for a 2D box on one axial slice (as drawn in a viewer); the part outside the image is dropped |
+| `box` | two opposite corners; give both the same coordinate along one axis for a 2D box on that slice (the same z for an axial box, the same y or x for a coronal or sagittal one, as drawn in a viewer); the part outside the image is dropped |
 | `lassos` | `point` and three closed polygons, on the axial, coronal and sagittal planes through it |
 | `scribbles`, `negative_scribbles` | polylines, drawn one voxel thick |
 | `corrections` | applied one at a time: `{"click": p, "positive": bool}` or `{"scribble": [p, ...], "positive": bool}` |
@@ -149,8 +149,10 @@ These points come from the paper's evaluation.
   - Place corrections on the largest error, as in training and evaluation: positive where the lesion was missed,
     negative where the mask spills over.
   - Negative clicks placed at fixed spots around the lesion, away from any error, do not help.
+- **Planes.** Boxes, scribbles and corrections can be drawn on axial, coronal or sagittal slices (since 0.3.0; the
+  0.2.0 model was trained on axial ones only and returned empty masks from coronal 2D boxes).
 - **Scribbles.** Draw the stroke along the lesion's long axis, over most of its length. The model reads the stroke's
-  length as a hint of the lesion's size, so a short stroke on a large lesion gives an undersized mask.
+  length as a hint of the lesion's size, so a short stroke on a large lesion can give an undersized mask.
 - **Large lesions.**
   - The network sees one block around the prompts: their extent plus 20 mm on each side. The block is the smallest of
     64 x 160 x 160, 96 x 192 x 192 or 128 x 256 x 256 voxels that holds it (multiples of 32 beyond that).
@@ -158,8 +160,8 @@ These points come from the paper's evaluation.
     prompt farther out: a prompt outside the block moves the block, and the new block also holds the current mask.
 - **Sequences.**
   - Give the PET whenever you have one: the PET carries most of the PET/CT result, and the CT alone does much worse.
-  - On brain metastases, T2 or FLAIR next to the T1c makes the interactive model include the surrounding oedema. To
-    segment the enhancing lesion, give the T1c alone. The detector, in contrast, does best with every sequence.
+  - On brain metastases, T2 or FLAIR next to the T1c still pulls the interactive model into the surrounding oedema,
+    less since 0.3.0. To segment the enhancing lesion, give the T1c alone. The detector, in contrast, does best with every sequence.
 - **Lassos.**
   - Within a tolerance of each lasso's contour, the lasso is treated as imprecise and snapped onto the lesion's edge.
     The tolerance is 20 % of the cross-section's equivalent diameter, between 2 and 6 mm.
@@ -192,6 +194,14 @@ Peak GPU memory is under 3 GiB for detection and 1.5 GiB for interactive segment
 The architecture is read from the weights. Release files hold tensors and plain values only, and load with
 `torch.load(weights_only=True)`. `oncorep export <checkpoint> <release.pt>` writes a release file.
 
+Versions of the weights are tagged in the Hugging Face repository. The `interactive` model of release 0.2.0 stays
+available at the revision `v0.2.0`:
+
+```bash
+hf download HCedric/IMPACT-OncoRep interactive.pt --revision v0.2.0 --local-dir weights_0.2.0
+oncorep segment ... --weights weights_0.2.0/interactive.pt
+```
+
 ## Training
 
 These are the KonfAI configurations exactly as the runs used them (internal paths replaced by `./store`):
@@ -203,8 +213,10 @@ These are the KonfAI configurations exactly as the runs used them (internal path
      further sources, with MR augmentations and single-sequence blocks. **Released `detector`: the EMA of epoch 150.**
 2. Interactive, from the released detector:
    - [stage 1](configs/interactive/stage1_lassos.yml): three-lasso sessions, 200 epochs;
-   - [stage 2](configs/interactive/stage2_clicks_boxes_scribbles.yml): click, box and scribble sessions with simulated
-     corrections, 150 epochs from stage 1's EMA of epoch 175. **Released `interactive`: the EMA of epoch 150.**
+   - [stage 2](configs/interactive/stage2_clicks_boxes_scribbles.yml): click, box and scribble sessions on any plane,
+     sessions from imported masks, up to six simulated corrections, lesion magnification against a size prior,
+     cone-beam CT degradations; 300 epochs from stage 1's EMA of epoch 200. **Released `interactive` (0.3.0): the EMA
+     of epoch 300.**
 
 ## Method in short
 
