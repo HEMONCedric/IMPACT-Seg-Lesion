@@ -1,4 +1,4 @@
-# IMPACT-OncoRep detector, stage 1 (epochs 0-1000 of 2000): the 3D network trained from scratch to segment lesions
+# IMPACT-Seg-Lesion detector, stage 1 (epochs 0-1000 of 2000): the 3D network trained from scratch to segment lesions
 # and predict a lesion-centre heatmap from 1 to 8 sequences (CT, MR, PET).
 # - Network: FusionUNet, residual encoder "ResEnc S" (nnU-Net ResEnc M depth, half the widths) shared by the
 #   sequences, mean + max fusion at every stage, one decoder; outputs 2 segmentation logits and 1 heatmap logit;
@@ -9,10 +9,10 @@
 #   bag loss far from the lesions (NegativeZoneFP 0.1), CenterNet focal loss on the heatmap (0.3).
 # - AdamW, lr 1e-3, 2000 iterations of warmup then poly decay over 2M iterations, EMA of the weights (0.9999).
 # The run stopped at epoch 1006; stage 2 (stage2_sgd.yml) continues from the EMA weights of epoch 1000.
-# Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network
-# wrapper (model:LesionFusionNet = oncorep.model.FusionUNet as a KonfAI network), to be released with the training code.
-# "store" is the training data store (cases preprocessed as in oncorep.preprocessing). This file is the configuration
-# exactly as the run used it (KonfAI writes every default out).
+# Training: KonfAI with the IMPACT-Seg-Lesion data pipeline, losses and network wrapper (model:LesionFusionNet =
+# impactseg_lesion.model.FusionUNet as a KonfAI network), to be released with the training code. "store" is the training
+# data store (cases preprocessed as in impactseg_lesion.preprocessing). This file is the configuration exactly as the
+# run used it (KonfAI writes every default out).
 Trainer:
   train_name: LesionEncoder_3d
   manual_seed: 42

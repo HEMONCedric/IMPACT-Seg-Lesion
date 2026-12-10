@@ -1,4 +1,4 @@
-# IMPACT-OncoRep interactive, stage 2 (the released interactive model, 0.3.0): stage 1 (EMA weights of its last epoch,
+# IMPACT-Seg-Lesion interactive, stage 2 (the released interactive model, 0.3.0): stage 1 (EMA weights of its last epoch,
 # 200) trained to designate a lesion with a click, a box (2D or 3D) or a scribble, drawn on an axial, coronal or
 # sagittal slice, to refine it with corrections (positive or negative clicks and scribbles) on the previous mask, and to
 # keep reading three lassos.
@@ -21,10 +21,11 @@
 #   LE_LASSO_WIDE=0.25, LE_SINGLE_PROB=0.3). Losses and optimisation as stage 1, over 300 epochs. The released
 #   interactive model is the EMA of epoch 300. (Release 0.2.0: 150 epochs from stage 1's EMA of epoch 175, axial gestures
 #   only, 0-4 corrections, none of the size, CBCT or oedema settings; see the git history.)
-# Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network wrapper (model:LesionFusionNet =
-# oncorep.model.FusionUNet as a KonfAI network), to be released with the training code. "store" is the training data
-# store (cases preprocessed as in oncorep.preprocessing). This file is the configuration exactly as the run used it
-# (KonfAI writes every default out); the LE_* settings named above are environment flags of the training code.
+# Training: KonfAI with the IMPACT-Seg-Lesion data pipeline, losses and network wrapper (model:LesionFusionNet =
+# impactseg_lesion.model.FusionUNet as a KonfAI network), to be released with the training code. "store" is the training
+# data store (cases preprocessed as in impactseg_lesion.preprocessing). This file is the configuration exactly as the
+# run used it (KonfAI writes every default out); the LE_* settings named above are environment flags of the training
+# code.
 Trainer:
   train_name: LesionInteractive_v2
   manual_seed: 42

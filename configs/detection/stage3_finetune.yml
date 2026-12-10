@@ -1,14 +1,15 @@
-# IMPACT-OncoRep detector, stage 3 (the released detector): stage 2 (configs/detection/stage2_sgd.yml, EMA weights of
+# IMPACT-Seg-Lesion detector, stage 3 (the released detector): stage 2 (configs/detection/stage2_sgd.yml, EMA weights of
 # epoch 2000) fine-tuned for 150 epochs with a fresh optimiser on the training data extended with further sources,
 # 25 % of each epoch drawn from the sources of stages 1-2 (LE_OLD_SHARE=0.25), with MR augmentations (LE_MR_AUG=1:
 # region contrast on organ maps, transfer curves, inversion, bias field, Rician noise, thick slices, Gibbs ringing,
 # bSSFP-like bands) and one sequence kept alone in 30 % of the blocks (LE_SINGLE_PROB=0.3).
 # SGD as stage 2 (Nesterov, momentum 0.99, weight decay 3e-5) from lr 5e-4, 1000 iterations of warmup, poly to 0 over
 # the 150 000 iterations. The released detector is the EMA of epoch 150.
-# Training: KonfAI with the IMPACT-OncoRep data pipeline, losses and network wrapper (model:LesionFusionNet =
-# oncorep.model.FusionUNet as a KonfAI network), to be released with the training code. "store" is the training data
-# store (cases preprocessed as in oncorep.preprocessing). This file is the configuration exactly as the run used it
-# (KonfAI writes every default out); the LE_* settings named above are environment flags of the training code.
+# Training: KonfAI with the IMPACT-Seg-Lesion data pipeline, losses and network wrapper (model:LesionFusionNet =
+# impactseg_lesion.model.FusionUNet as a KonfAI network), to be released with the training code. "store" is the training
+# data store (cases preprocessed as in impactseg_lesion.preprocessing). This file is the configuration exactly as the
+# run used it (KonfAI writes every default out); the LE_* settings named above are environment flags of the training
+# code.
 Trainer:
   train_name: LesionEncoder_3d
   manual_seed: 42

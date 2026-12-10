@@ -1,4 +1,4 @@
-"""From NIfTI images to the network's grid and back (the IMPACT-OncoRep preprocessing).
+"""From NIfTI images to the network's grid and back (the IMPACT-Seg-Lesion preprocessing).
 
 A case is one to S_MAX co-registered sequences (CT, MR or PET; any mix), the first being the reference: its grid is
 the output grid, and the others are resampled onto it first. Then, as in training:

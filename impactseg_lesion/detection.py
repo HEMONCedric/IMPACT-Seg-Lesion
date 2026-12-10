@@ -1,4 +1,4 @@
-"""Whole-volume lesion detection and segmentation (the detector, or any IMPACT-OncoRep network without prompts).
+"""Whole-volume lesion detection and segmentation (the detector, or any IMPACT-Seg-Lesion network without prompts).
 
 Inference: sliding blocks of the training size (BLOCK_ZYX, 64 x 160 x 160 voxels = 128 x 240 x 240 mm) overlapping by
 half, each weighted by a Gaussian that favours its centre (sigma = 1/8 of the block, as nnU-Net); a sequence out of

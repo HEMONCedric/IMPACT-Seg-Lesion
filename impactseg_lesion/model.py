@@ -1,4 +1,4 @@
-"""FusionUNet: the IMPACT-OncoRep network (plain PyTorch, no KonfAI needed for inference).
+"""FusionUNet: the IMPACT-Seg-Lesion network (plain PyTorch, no KonfAI needed for inference).
 
 Late fusion of the sequences: every present sequence goes alone through one shared residual encoder (nnU-Net ResEnc
 layout, one channel, a (Z, Y, X) block). At every encoder stage the features of a case's present sequences are pooled

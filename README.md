@@ -1,10 +1,12 @@
-# IMPACT-OncoRep
+# IMPACT-Seg-Lesion
 
 Lesion detection and interactive lesion segmentation in CT, MR and PET. One network family reads any combination of
 1 to 8 co-registered sequences (CT, PET/CT, multi-sequence MR, ...) without being told the modality.
 
-This repository holds the **inference code** and the **KonfAI training configurations** of the two released models.
-The weights are on the Hugging Face Hub ([`HCedric/IMPACT-OncoRep`](https://huggingface.co/HCedric/IMPACT-OncoRep))
+This repository holds the **inference code** and the **KonfAI training configurations** of the two released models,
+the IMPACT-Seg-Lesion detector (`detector`) and IMPACT-Seg-Lesion (`interactive`), described in the paper
+*IMPACT-Seg-Lesion: From Multimodal Lesion Detection to Promptable 3D Segmentation*.
+The weights are on the Hugging Face Hub ([`HCedric/IMPACT-Seg-Lesion`](https://huggingface.co/HCedric/IMPACT-Seg-Lesion))
 and are downloaded on first use. The training code (data pipeline, losses, prompt simulation) will follow with the
 paper.
 
@@ -16,8 +18,8 @@ paper.
 ## Install
 
 ```bash
-git clone https://github.com/HEMONCedric/IMPACT-OncoRep.git
-cd IMPACT-OncoRep
+git clone https://github.com/HEMONCedric/IMPACT-Seg-Lesion.git
+cd IMPACT-Seg-Lesion
 pip install -e ".[hub]"      # hub: download the weights from Hugging Face
 python -m unittest discover tests
 ```
@@ -29,7 +31,7 @@ You need Python 3.10 or later and PyTorch 2.1 or later. A GPU is strongly advise
 - NIfTI images of one patient, **co-registered**: the same patient position. They may have different grids and fields
   of view. The **first image is the reference**, and every output is written on its grid.
 - One modality per image: `CT` (in HU), `PET` (in SUV) or `MR` (any weighting).
-- Preprocessing is done for you (`oncorep.preprocessing`, the same as for training):
+- Preprocessing is done for you (`impactseg_lesion.preprocessing`, the same as for training):
   - the other images are resampled onto the reference;
   - the volume is cropped to the body and resampled to 1.5 x 1.5 x 2 mm on an axis-aligned grid;
   - intensities are normalised per modality: CT as HU / 1000 clipped to [-1, 3], PET as log(1 + SUV), MR clipped to
@@ -40,7 +42,7 @@ You need Python 3.10 or later and PyTorch 2.1 or later. A GPU is strongly advise
 ## Detection
 
 ```bash
-oncorep detect --images ct.nii.gz pet.nii.gz --modalities CT PET --out results/
+impactseg-lesion detect --images ct.nii.gz pet.nii.gz --modalities CT PET --out results/
 ```
 
 This writes, on the reference grid:
@@ -66,8 +68,8 @@ The paper reports the defaults: `union`, no flip.
 ### Command line
 
 ```bash
-oncorep segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --prompts prompts.json --out lesion.nii.gz \
-                [--probability lesion_prob.nii.gz]
+impactseg-lesion segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --prompts prompts.json \
+                         --out lesion.nii.gz [--probability lesion_prob.nii.gz]
 ```
 
 The prompts of one lesion, with a prediction after the initial prompts and then after each correction:
@@ -122,11 +124,11 @@ A session encodes the images once and decodes once per interaction: about 0.1 s 
 for each correction on a GPU.
 
 ```python
-import oncorep
+import impactseg_lesion as isl
 
-volume = oncorep.load(["ct.nii.gz", "pet.nii.gz"], ["CT", "PET"])
-net = oncorep.load_network("interactive", "cuda")
-session = oncorep.InteractiveSession(volume, net)
+volume = isl.load(["ct.nii.gz", "pet.nii.gz"], ["CT", "PET"])
+net = isl.load_network("interactive", "cuda")
+session = isl.InteractiveSession(volume, net)
 
 zyx = volume.world_to_voxel([12.5, -40.0, 88.0]).round().astype(int)
 session.add_click(zyx)                       # or set_box, set_lassos, add_scribble
@@ -137,8 +139,8 @@ volume.save(session.mask.astype("uint8"), "lesion.nii.gz", order=0, dtype="uint8
 session.reset()                              # next lesion, same volume
 ```
 
-For detection, `heat, prob = oncorep.infer(volume, oncorep.load_network("detector", "cuda"))` returns the heatmap and
-the probability, then `oncorep.candidates(heat, prob)` gives the candidates and `oncorep.lesions(prob)` the components.
+For detection, `heat, prob = isl.infer(volume, isl.load_network("detector", "cuda"))` returns the heatmap and
+the probability, then `isl.candidates(heat, prob)` gives the candidates and `isl.lesions(prob)` the components.
 
 ### Good to know
 
@@ -185,22 +187,26 @@ Peak GPU memory is under 3 GiB for detection and 1.5 GiB for interactive segment
 
 ## Weights
 
-`--weights` (and `oncorep.load_network`) takes any of:
-- a released name, `detector` or `interactive`, downloaded from the Hugging Face repository `HCedric/IMPACT-OncoRep`
-  (or the one in `ONCOREP_HF_REPO`);
+`--weights` (and `impactseg_lesion.load_network`) takes any of:
+- a released name, `detector` or `interactive`, downloaded from the Hugging Face repository
+  `HCedric/IMPACT-Seg-Lesion` (or the one in `IMPACTSEG_LESION_HF_REPO`);
 - a `hf://<user>/<repo>/<file>` path;
 - a local file: a release file, a KonfAI checkpoint or a bare state dict.
 
 The architecture is read from the weights. Release files hold tensors and plain values only, and load with
-`torch.load(weights_only=True)`. `oncorep export <checkpoint> <release.pt>` writes a release file.
+`torch.load(weights_only=True)`. `impactseg-lesion export <checkpoint> <release.pt>` writes a release file.
 
 Versions of the weights are tagged in the Hugging Face repository. The `interactive` model of release 0.2.0 stays
 available at the revision `v0.2.0`:
 
 ```bash
-hf download HCedric/IMPACT-OncoRep interactive.pt --revision v0.2.0 --local-dir weights_0.2.0
-oncorep segment ... --weights weights_0.2.0/interactive.pt
+hf download HCedric/IMPACT-Seg-Lesion interactive.pt --revision v0.2.0 --local-dir weights_0.2.0
+impactseg-lesion segment ... --weights weights_0.2.0/interactive.pt
 ```
+
+Release 0.4.0 renames the project from IMPACT-OncoRep to IMPACT-Seg-Lesion (package `impactseg-lesion`, module
+`impactseg_lesion`, command `impactseg-lesion`; previously `impact-oncorep`, `oncorep` and `oncorep`). Its weights are
+those of 0.3.0, unchanged; release files written by earlier versions still load.
 
 ## Training
 
@@ -220,7 +226,7 @@ These are the KonfAI configurations exactly as the runs used them (internal path
 
 ## Method in short
 
-- **Network** (`oncorep/model.py`):
+- **Network** (`impactseg_lesion/model.py`):
   - Each present sequence goes alone through one shared 3D residual encoder: the nnU-Net ResEnc layout, 6 stages of
     16-160 channels.
   - At every stage, the sequences' features are pooled by mean and max, then projected back. The network therefore
@@ -243,14 +249,27 @@ These are the KonfAI configurations exactly as the runs used them (internal path
 ## Repository
 
 ```
-oncorep/
+impactseg_lesion/
   model.py           FusionUNet (plain PyTorch)
   preprocessing.py   NIfTI -> network grid and back
   detection.py       sliding-window inference, candidates, lesion components
   prompts.py         lassos, clicks, boxes, scribbles -> prompt channels; the lasso contract
   interactive.py     InteractiveSession
   weights.py         weight loading, Hugging Face download, release export
-  cli.py             oncorep detect | segment | export
+  cli.py             impactseg-lesion detect | segment | export
 configs/             KonfAI training configurations, exactly as run
 tests/               python -m unittest discover tests
 ```
+
+## Licence
+
+- The code and the training configurations in this repository are released under the Apache License 2.0
+  ([LICENSE](LICENSE)).
+- The weights (`detector`, `interactive`, on the Hugging Face Hub) are released under CC BY-NC-SA 4.0
+  (non-commercial, share-alike), because several training datasets are licensed for non-commercial use only and some
+  with share-alike terms; the licence of each training dataset is listed in the paper (Table S1).
+
+## Citation
+
+C. Hémon et al., *IMPACT-Seg-Lesion: From Multimodal Lesion Detection to Promptable 3D Segmentation*, in
+preparation.

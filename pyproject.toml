@@ -1,13 +1,15 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "impact-oncorep"
-version = "0.3.0"
+name = "impactseg-lesion"
+version = "0.4.0"
 description = "Lesion detection and interactive lesion segmentation in CT, MR and PET (inference code and training configurations)"
 readme = "README.md"
 requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "torch>=2.1",
     "numpy>=1.24",
@@ -17,14 +19,14 @@ dependencies = [
 ]
 
 [project.urls]
-Repository = "https://github.com/HEMONCedric/IMPACT-OncoRep"
-Weights = "https://huggingface.co/HCedric/IMPACT-OncoRep"
+Repository = "https://github.com/HEMONCedric/IMPACT-Seg-Lesion"
+Weights = "https://huggingface.co/HCedric/IMPACT-Seg-Lesion"
 
 [project.optional-dependencies]
 hub = ["huggingface_hub>=0.20"]
 
 [project.scripts]
-oncorep = "oncorep.cli:main"
+impactseg-lesion = "impactseg_lesion.cli:main"
 
 [tool.setuptools]
-packages = ["oncorep"]
+packages = ["impactseg_lesion"]

@@ -1,13 +1,13 @@
-"""Command line: oncorep detect | segment | export.
+"""Command line: impactseg-lesion detect | segment | export.
 
-    oncorep detect  --images ct.nii.gz pet.nii.gz --modalities CT PET --weights detector --out out_dir [--flip]
-    oncorep segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --weights interactive \
+    impactseg-lesion detect  --images ct.nii.gz pet.nii.gz --modalities CT PET --weights detector --out out_dir [--flip]
+    impactseg-lesion segment --images t1c.nii.gz flair.nii.gz --modalities MR MR --weights interactive \
                     --prompts prompts.json --out mask.nii.gz [--probability prob.nii.gz]
-    oncorep export  <KonfAI checkpoint or kept weights> <release.pt> [--name interactive --note ...]
+    impactseg-lesion export  <KonfAI checkpoint or kept weights> <release.pt> [--name interactive --note ...]
 
 The first image is the reference: outputs are written on its grid. Images must be co-registered (same patient
 position); CT in HU, PET in SUV. --weights: a local file, hf://<user>/<repo>/<file>, or a released name
-(oncorep.weights.MODELS). Prompt files: see prompts_from_json.
+(impactseg_lesion.weights.MODELS). Prompt files: see prompts_from_json.
 """
 import argparse
 import csv
@@ -32,7 +32,7 @@ def _device(name: str | None) -> torch.device:
 
 
 def _log(msg: str) -> None:
-    print(f"[oncorep] {msg}", file=sys.stderr, flush=True)
+    print(f"[impactseg-lesion] {msg}", file=sys.stderr, flush=True)
 
 
 def to_grid(volume: Volume, points, space: str) -> np.ndarray:
@@ -196,7 +196,8 @@ def cmd_export(a) -> None:
 
 
 def main(argv=None) -> None:
-    p = argparse.ArgumentParser(prog="oncorep", description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p = argparse.ArgumentParser(prog="impactseg-lesion", description=__doc__,
+                                formatter_class=argparse.RawTextHelpFormatter)
     sub = p.add_subparsers(dest="command", required=True)
 
     def common(q):

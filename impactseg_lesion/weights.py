@@ -1,15 +1,15 @@
 """Loading networks: release files, KonfAI checkpoints and kept-weights files, local or on the Hugging Face Hub.
 
 Accepted files (torch.load):
-- a release file (`oncorep export`): {"format": "oncorep", "state_dict": FusionUNet state, "meta": {...}}, tensors and
-  plain values only, loaded with weights_only=True;
+- a release file (`impactseg-lesion export`): {"format": "impactseg-lesion", "state_dict": FusionUNet state,
+  "meta": {...}} ("format": "oncorep" before 0.4.0), tensors and plain values only, loaded with weights_only=True;
 - a KonfAI checkpoint or kept-weights file: {"Model": {"LesionFusionNet": {"Logits.<FusionUNet key>": ...}}} (the
   kept weights hold the EMA weights under "Model");
 - a bare FusionUNet state dict.
 The architecture (widths, depths, prompt channels, deep-supervision heads) is read from the tensors.
 
 A weights argument is a local path, "hf://<user>/<repo>/<file>" (downloaded with huggingface_hub, cached), or the
-name of a released model (MODELS), fetched from ONCOREP_HF_REPO (default HF_REPO).
+name of a released model (MODELS), fetched from IMPACTSEG_LESION_HF_REPO (default HF_REPO).
 """
 import os
 import warnings
@@ -19,12 +19,13 @@ import torch
 
 from .model import FusionUNet
 
-HF_REPO = "HCedric/IMPACT-OncoRep"
+HF_REPO = "HCedric/IMPACT-Seg-Lesion"
 MODELS = {  # released name -> file in the Hugging Face repository
     "detector": "detector.pt",
     "interactive": "interactive.pt",
 }
-FORMAT = "oncorep"
+FORMAT = "impactseg-lesion"
+FORMATS = (FORMAT, "oncorep")  # release files written before 0.4.0 say "oncorep"
 
 
 def resolve(spec: str | os.PathLike) -> tuple[Path, bool]:
@@ -34,9 +35,9 @@ def resolve(spec: str | os.PathLike) -> tuple[Path, bool]:
         try:
             from huggingface_hub import hf_hub_download
         except ImportError as e:  # pragma: no cover
-            raise ImportError("downloading weights needs huggingface_hub: pip install 'impact-oncorep[hub]'") from e
+            raise ImportError("downloading weights needs huggingface_hub: pip install 'impactseg-lesion[hub]'") from e
         if s in MODELS:
-            repo, filename = os.environ.get("ONCOREP_HF_REPO", HF_REPO), MODELS[s]
+            repo, filename = os.environ.get("IMPACTSEG_LESION_HF_REPO", HF_REPO), MODELS[s]
         else:
             parts = s[len("hf://"):].split("/")
             if len(parts) < 3:
@@ -64,7 +65,7 @@ def read(spec: str | os.PathLike):
 
 def state_dict_of(obj) -> dict[str, torch.Tensor]:
     """The FusionUNet state dict inside a loaded file."""
-    if isinstance(obj, dict) and obj.get("format") == FORMAT:
+    if isinstance(obj, dict) and obj.get("format") in FORMATS:
         return obj["state_dict"]
     if isinstance(obj, dict) and "Model" in obj:
         model = obj["Model"]

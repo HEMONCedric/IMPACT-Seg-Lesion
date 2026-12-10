@@ -10,11 +10,11 @@ import torch
 
 from scipy import ndimage
 
-from oncorep import cli, detection, preprocessing, prompts, weights
-from oncorep.interactive import BLOCKS, InteractiveSession, gesture_block
-from oncorep.model import FusionUNet
-from oncorep.preprocessing import SLOPE, load
-from oncorep.weights import export, load_network
+from impactseg_lesion import cli, detection, preprocessing, prompts, weights
+from impactseg_lesion.interactive import BLOCKS, InteractiveSession, gesture_block
+from impactseg_lesion.model import FusionUNet
+from impactseg_lesion.preprocessing import SLOPE, load
+from impactseg_lesion.weights import export, load_network
 
 TINY = {"features": [4, 8, 8, 8, 8, 8], "blocks": [1, 1, 1, 1, 1, 1]}
 
@@ -134,8 +134,14 @@ class WeightsTests(Base):
         again = load_network(self.root / "release.pt")
         with torch.no_grad():
             self.assertTrue(torch.allclose(net(x, p, c), again(x, p, c)))
-        torch.load(self.root / "release.pt", weights_only=True)  # a release file holds tensors and plain values only
+        release = torch.load(self.root / "release.pt", weights_only=True)  # tensors and plain values only
+        self.assertEqual(release["format"], "impactseg-lesion")
+        torch.save({**release, "format": "oncorep"}, self.root / "release_0.3.pt")  # files released before 0.4.0
+        old = load_network(self.root / "release_0.3.pt")
+        with torch.no_grad():
+            self.assertTrue(torch.allclose(net(x, p, c), old(x, p, c)))
         self.assertEqual(set(weights.MODELS), {"detector", "interactive"})
+        self.assertEqual(weights.HF_REPO, "HCedric/IMPACT-Seg-Lesion")
 
 
 class DetectionTests(Base):
